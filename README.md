@@ -39,9 +39,9 @@ Free, open source (MIT), with no session limit. For Windows, macOS and Linux.
 - Search in folders, permissions for whole trees, bookmarks, filter, hidden files, synchronized browsing
 
 **Remote desktops**
-- Windows: RDP uses the control built into Windows, the same one as Remote Desktop, with drives, printers and sound.
-  If it shows no picture, the app changes to its own engine
-- macOS and Linux: RDP uses [IronRDP](https://github.com/Devolutions/IronRDP) with a shared clipboard. It can also be chosen on Windows
+- RDP with its own engine, [IronRDP](https://github.com/Devolutions/IronRDP), on every system: clipboard, sound, resizing, full screen
+- On Windows, the Remote Desktop control of the system can be chosen per session for drives and printers, and takes over
+  if the built-in engine cannot show a server
 - VNC through [noVNC](https://github.com/novnc/noVNC)
 
 **Tools**: port scan, DNS lookup, ping, traceroute, Wake-on-LAN, and HTTP, FTP and TFTP servers for a folder of this computer

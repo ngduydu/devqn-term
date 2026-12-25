@@ -202,9 +202,9 @@
           <label class="check">
             <input
               type="checkbox"
-              bind:checked={() => n.Opt.engine === 'rust', v => (n.Opt.engine = v ? 'rust' : '')}
+              bind:checked={() => n.Opt.engine === 'windows', v => (n.Opt.engine = v ? 'windows' : '')}
             />
-            {t('Use the built-in RDP engine instead of the Windows one')}
+            {t('Use the Remote Desktop control of Windows (needed for drives and printers)')}
           </label>
         {/if}
         <div class="colors" role="radiogroup" aria-label={t('Color')}>

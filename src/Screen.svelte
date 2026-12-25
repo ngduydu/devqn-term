@@ -36,12 +36,17 @@
     };
   }
 
-  async function connect() {
+  // Only a new size or scale is worth asking the server for, not a new place
+  const shape = (a: ReturnType<typeof area>) => `${a.width}x${a.height}@${a.scale}`;
+
+  async function connect(use = order()[0]) {
     tab.state = 'connecting';
     why = '';
     engine = '';
     placed = '';
     ready = false;
+    using = use;
+    trial++;
     clearTimeout(watch);
     const node = await withUser(tab.node, tab.id, 'Administrator');
     if (!node) return stop(t('Cancelled.'));
@@ -55,7 +60,7 @@
       requestAnimationFrame(() => invoke('rdp_ack', { tab: tab.id }));
     });
     const a = area();
-    asked = JSON.stringify(a);
+    asked = shape(a);
     try {
       engine = await invoke('open_rdp', {
         tab: tab.id,
@@ -64,41 +69,75 @@
         stored: tab.stored,
         retry: failed,
         area: a,
-        engine: tab.node.Opt.engine,
+        engine: use,
         out
       });
     } catch (e) {
       stop(String(e));
     }
   }
-  /** Changes between the Windows control and the built-in engine, and remembers it for this session. */
-  async function change(to: '' | 'rust') {
-    tab.node.Opt.engine = to;
-    const saved = byId(tab.node.Id);
-    if (saved) {
-      saved.Opt.engine = to;
-      save();
-    }
+  // ---- Engines ----
+  // The built-in engine comes first. If it cannot connect or shows nothing, the control of Windows is tried without and
+  // then with the graphics card. What worked is remembered for the session.
+  const windowsFirst = () => tab.node.Opt.engine === 'windows';
+  const order = () => (windowsFirst() ? ['windows', 'hardware', 'rust'] : ['rust', 'windows', 'hardware']);
+  let using = '',
+    trial = 0,
+    fallback = false;
+  /** Goes on with the next engine. False if there is none left. */
+  function another(): boolean {
+    const next = windows ? order()[order().indexOf(using) + 1] : undefined;
+    if (!next) return false;
+    toast(t('Remote Desktop showed no picture. Trying another way...'));
+    fallback = true;
+    connect(next);
+    return true;
+  }
+  function works() {
+    clearTimeout(watch);
+    if (fallback) remember(using === 'rust' ? '' : 'windows');
+    fallback = false;
+  }
+  /** The user picks the other engine by hand. */
+  async function change() {
+    remember(engine === 'native' || windowsFirst() ? '' : 'windows');
     if (full) await toggle();
     connect();
   }
-  // The Windows control can fail without telling: a black tab, or a window of its own. Look at the real screen a few
-  // times after sign-in, and go on with the built-in engine if there is never a picture.
+  function remember(to: '' | 'windows') {
+    tab.node.Opt.engine = to;
+    const saved = byId(tab.node.Id);
+    if (!saved) return;
+    saved.Opt.engine = to;
+    save();
+  }
+  /** Waits for a picture after sign-in. The Windows control cannot tell, so the real screen is looked at. */
   function look(tries = 0, dark = 0) {
     clearTimeout(watch);
+    const mine = trial;
     watch = window.setTimeout(async () => {
-      if (engine !== 'native' || tab.state !== 'on') return;
-      const seen = await invoke<string>('rdp_check', { tab: tab.id }).catch(() => 'unknown');
-      if (engine !== 'native' || tab.state !== 'on' || seen === 'picture') return;
+      const on = () => tab.state === 'on' && mine === trial;
+      if (!on()) return;
+      // The built-in engine reports its first picture itself
+      const seen =
+        engine === 'rust' ? 'black' : await invoke<string>('rdp_check', { tab: tab.id }).catch(() => 'unknown');
+      if (!on()) return;
+      if (seen === 'picture') return works();
       if (seen !== 'unknown') dark++;
-      if (dark >= 4 || (seen === 'outside' && dark >= 2)) {
-        toast(t('The Windows RDP control showed no picture, so the built-in engine is used now.'));
-        change('rust');
-      } else if (tries < 60) look(tries + 1, dark);
-    }, 2000);
+      if (dark >= (engine === 'rust' ? 15 : 7) || (seen === 'outside' && dark >= 2)) another();
+      else if (tries < 90) look(tries + 1, dark);
+    }, 1000);
   }
   function stop(reason: string) {
     clearTimeout(watch);
+    // Another engine helps with protocol trouble, but not with a wrong password or a server that is off
+    const clear = [
+      t('Sign-in refused: check the user name, password and domain.'),
+      t('Stopped because the certificate was not trusted.'),
+      t('The computer refused the connection. Check the port and Remote Desktop.'),
+      t('Timed out. Check the address, port and VPN.')
+    ].some(x => reason.startsWith(x));
+    if (using === 'rust' && engine === 'rust' && tab.state === 'connecting' && !clear && another()) return;
     // Ask for the password again only if it was refused
     failed = tab.state !== 'on' && reason.startsWith(t('Sign-in refused: check the user name, password and domain.'));
     tab.state = 'off';
@@ -125,7 +164,7 @@
     fitTimer = window.setTimeout(() => {
       if (tab.state !== 'on' || !visible || box.clientWidth < 100 || (engine === 'native' && !ready)) return;
       const a = area(),
-        key = JSON.stringify({ ...a, x: 0, y: 0 });
+        key = shape(a);
       if (key === asked) return;
       asked = key;
       if (engine === 'native') invoke('rdp_place', { tab: tab.id, area: a, show: true, resize: true });
@@ -190,6 +229,21 @@
     }
     send({ t: 'key', code, down: e.type === 'keydown' });
   }
+  /** Turns the pointer of the server into a CSS cursor. */
+  function shapeOf(data: string): string {
+    const b = Uint8Array.from(atob(data), c => c.charCodeAt(0));
+    const [w, h, x, y] = new Uint16Array(b.buffer, 0, 4);
+    if (!w || !h || b.length < 8 + w * h * 4) return 'default';
+    // Server pixels are screen pixels, but CSS counts in scaled ones
+    const k = cv.width && cv.clientWidth ? Math.min(cv.clientWidth / cv.width, cv.clientHeight / cv.height) : 1;
+    const small = Object.assign(document.createElement('canvas'), { width: w, height: h });
+    small.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray(b.buffer, 8, w * h * 4), w, h), 0, 0);
+    const c = document.createElement('canvas');
+    [c.width, c.height] = [Math.max(1, Math.round(w * k)), Math.max(1, Math.round(h * k))];
+    if (c.width > 128 || c.height > 128) return 'default'; // browsers refuse larger ones
+    c.getContext('2d')!.drawImage(small, 0, 0, c.width, c.height);
+    return `url(${c.toDataURL()}) ${Math.round(x * k)} ${Math.round(y * k)}, default`;
+  }
   function press(codes: string[]) {
     for (const c of codes) send({ t: 'key', code: scancodes[c], down: true });
     for (const c of [...codes].reverse()) send({ t: 'key', code: scancodes[c], down: false });
@@ -232,6 +286,7 @@
           return;
         }
         if (e.payload.event === 'ready') {
+          if (engine === 'rust') return works();
           setTimeout(() => {
             ready = true;
             fitLater();
@@ -246,16 +301,20 @@
         const first = tab.state !== 'on';
         tab.state = 'on';
         failed = false;
+        if (first && engine === 'rust') look();
         if (first && active) focus();
       })
     ];
-    Promise.all(off).then(() => (mounted = true));
+    const pointers = listen<[string, string]>('pointer', ({ payload: [id, data] }) => {
+      if (id === tab.id) cursor = shapeOf(data);
+    });
+    Promise.all([...off, pointers]).then(() => (mounted = true));
     return () => {
       observer.disconnect();
       clearInterval(timer);
       clearTimeout(fitTimer);
       clearTimeout(watch);
-      off.forEach(o => o.then(f => f()));
+      [...off, pointers].forEach(o => o.then(f => f()));
       if (full) getCurrentWindow().setFullscreen(false);
     };
   });
@@ -289,9 +348,9 @@
     {#if windows && engine}<button
         class="flat"
         title={t('Try this if the screen stays black or the picture is wrong.')}
-        onclick={() => change(engine === 'native' ? 'rust' : '')}
+        onclick={change}
       >
-        {engine === 'native' ? t('Black screen? Change engine') : t('Use the Windows engine')}
+        {engine === 'native' ? t('Use the built-in engine') : t('Use the Windows engine')}
       </button>{/if}
     <button class="flat" disabled={tab.state !== 'on'} onclick={toggle}>
       <Icon name="full" />
@@ -326,9 +385,9 @@
       <div class="msg">
         <p>{why}</p>
         <div>
-          <button class="main" onclick={connect}>
+          <button class="main" onclick={() => connect()}>
             {t('Reconnect')}
-          </button>{#if windows}<button onclick={() => change(tab.node.Opt.engine === 'rust' ? '' : 'rust')}>
+          </button>{#if windows}<button onclick={change}>
               {t('Try the other engine')}
             </button><button onclick={external}>
               {t('Open in Remote Desktop')}

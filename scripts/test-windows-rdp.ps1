@@ -32,25 +32,25 @@ function Save-Screen($name) {
 }
 
 $failed = @()
-foreach ($engine in 'windows', 'rust') {
+foreach ($engine in 'rust', 'windows') {
   # Portable mode: the app uses the "data" folder next to it
   $home2 = Join-Path $env:RUNNER_TEMP "app-$engine"
   New-Item -ItemType Directory -Force "$home2\data" | Out-Null
   Copy-Item $Exe "$home2\devqn-term.exe"
   Get-ChildItem (Split-Path $Exe) -Filter WebView2Loader.dll | Copy-Item -Destination $home2
   $session = @{ Id = 'w'; Kind = 'Rdp'; Name = 'test'; Host = $env:COMPUTERNAME; Port = 3389; User = "$env:COMPUTERNAME\$user"
-    Opt = @{ engine = $(if ($engine -eq 'rust') { 'rust' } else { '' }) } }
+    Opt = @{ engine = $(if ($engine -eq 'rust') { '' } else { 'windows' }) } }
   @{ Version = 1; Sessions = @($session) } | ConvertTo-Json -Depth 6 | Set-Content -Encoding utf8 "$home2\data\sessions.json"
   '{"language":"en","restoreTabs":true,"openTabs":["w"]}' | Set-Content -Encoding ascii "$home2\data\settings.json"
   cmdkey "/generic:w.DevQN Term" /user:w "/pass:$pass" | Out-Null
 
   $app = Start-Process "$home2\devqn-term.exe" -PassThru
   $log = "$home2\data\logs\rdp.log"
-  $want = $(if ($engine -eq 'rust') { 'built-in engine: shows Picture' } else { 'native: shows Picture' })
+  $want = $(if ($engine -eq 'rust') { 'built-in engine: shows Picture' } else { 'shows [1-9][0-9]*% picture' })
   $ok = $false
   for ($i = 0; $i -lt 90 -and -not $ok; $i++) {
     Start-Sleep 1
-    $ok = (Test-Path $log) -and (Select-String -Quiet -SimpleMatch $want $log)
+    $ok = (Test-Path $log) -and (Select-String -Quiet $want $log)
     if ($i -in 10, 30, 60) { Save-Screen "$engine-$i" }
   }
   Start-Sleep 5

@@ -2,6 +2,8 @@
 
 ## 1.3.0
 
+- RDP uses the engine built into the app by default, now with sound and the mouse pointers of the server. The control of Windows is optional, and is tried automatically if the built-in engine cannot connect or shows no picture
+- Windows: checking for a black screen no longer freezes the app for ten seconds, and signing in no longer changes the resolution again
 - Select several sessions with Ctrl, Shift or Ctrl+A, then connect, move, group or delete them together. Arrow keys work in the list
 - Auto upload: files saved in a local folder go to the server right away, over SFTP or FTP
 - A release build opens a real Remote Desktop session on Windows Server and fails if there is no picture

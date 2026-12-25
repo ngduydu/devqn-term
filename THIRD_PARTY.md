@@ -90,3 +90,7 @@ noVNC is used unmodified under MPL-2.0: https://github.com/novnc/noVNC
 **Unlicense**: portpicker
 
 **Zlib**: foldhash, zlib-rs
+
+## Sound in remote desktops
+
+alsa, alsa-sys, coreaudio-rs, cpal, dasp_sample, ironrdp-rdpeai, ironrdp-rdpev, ironrdp-rdpsnd, ironrdp-rdpsnd-native, num-derive, opus2, ringbuf and objc2 audio crates: MIT, Apache-2.0 or both. libopus_sys: MIT; it contains the Opus codec, BSD-3-Clause.

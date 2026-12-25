@@ -31,6 +31,8 @@ pub struct Options {
     pub scale: u32,
     /** Join the console session of the server. */
     pub admin: bool,
+    /** Do not play the sound of the server. */
+    pub mute: bool,
 }
 
 static LOG: OnceLock<PathBuf> = OnceLock::new();
@@ -53,9 +55,11 @@ pub fn log(line: impl std::fmt::Display) {
 #[derive(Debug)]
 pub enum Event {
     Connected,
-    /// Signed in, so the desktop should be visible now (Windows control only).
+    /// Windows control: signed in, so the desktop should be visible now. Built-in engine: there is a picture.
     Ready,
     Cursor(&'static str),
+    /// The server's own mouse pointer: width, height, hot spot (u16 LE), then RGBA pixels.
+    Pointer(Vec<u8>),
     /// The user asked to enter or leave full screen with the keyboard (Windows control only).
     FullScreen,
     Closed(String),
@@ -177,6 +181,7 @@ pub fn verify(trust: &TrustStore, ask: &AskFn, who: &str, cert: &[u8], why: &str
         ),
         Err(_) => return false,
     };
+    log(format!("certificate: {}", if r.is_some() { "accepted" } else { "refused" }));
     r.is_some() && trust.trust(who, &print).is_ok()
 }
 
@@ -215,7 +220,7 @@ pub fn start(
         .with_username(user)
         .with_password(&o.password)
         .with_client_name("DevQN Term")
-        .with_client_build(1)
+        .with_client_build(26100)
         .with_client_dir("C:\\Windows\\System32\\mstscax.dll")
         .with_platform(ironrdp::pdu::rdp::capability_sets::MajorPlatformType::WINDOWS)
         .with_desktop_width(size(o.width))
@@ -224,6 +229,8 @@ pub fn start(
         .with_desktop_scale_factor(o.scale.clamp(100, 500))
         .with_autologon(true)
         .with_administrative_session(o.admin)
+        .with_sound(!o.mute)
+        .with_pointer_software_rendering(false)
         .with_tls(true)
         .with_credssp(true)
         .with_tcp_connect_attempt_timeout(Duration::from_secs(15))
@@ -247,7 +254,7 @@ pub fn start(
         keys: Arc::new(Mutex::new(Database::new())),
         credit: Arc::new(Semaphore::new(FRAMES)),
     };
-    let credit = s.credit.clone();
+    let (credit, host) = (s.credit.clone(), o.host.clone());
 
     std::thread::Builder::new().name("rdp".into()).spawn({
         let events = events.clone();
@@ -263,12 +270,17 @@ pub fn start(
             let mut seen = false;
             while let Some(e) = rx.recv().await {
                 match e {
-                    RdpOutputEvent::Connected => events(Event::Connected),
+                    RdpOutputEvent::Connected => {
+                        log("built-in engine: connected");
+                        events(Event::Connected)
+                    }
+                    RdpOutputEvent::LoginComplete => log("built-in engine: signed in"),
                     RdpOutputEvent::DesktopUpdate(u) => {
                         let (px, w, h, r) = u.into_parts();
                         if !seen && px.iter().any(|p| p & 0xFF_FFFF != 0) {
                             seen = true;
-                            log("built-in engine: shows Picture")
+                            log("built-in engine: shows Picture");
+                            events(Event::Ready)
                         }
                         let Ok(p) = credit.acquire().await else { break };
                         p.forget();
@@ -279,16 +291,27 @@ pub fn start(
                         p.forget();
                         frames(pack(buffer, [0, 0, width.get(), height.get(), width.get(), height.get()]));
                     }
+                    RdpOutputEvent::PointerBitmap(p) => {
+                        let head = [p.width, p.height, p.hotspot_x, p.hotspot_y];
+                        let mut v: Vec<u8> = head.iter().flat_map(|n| n.to_le_bytes()).collect();
+                        v.extend(&p.bitmap_data);
+                        events(Event::Pointer(v))
+                    }
                     RdpOutputEvent::PointerDefault => events(Event::Cursor("default")),
                     RdpOutputEvent::PointerHidden => events(Event::Cursor("none")),
                     RdpOutputEvent::ConnectionFailure(e) => {
                         why = explain(&e);
+                        // The text may name the server
+                        log(format!("built-in engine: failed: {}", why.replace(&host, "server").replace('\n', " ")));
                         break;
                     }
                     RdpOutputEvent::Terminated(r) => {
                         why = match r {
                             Ok(r) => t!("The session has ended: {0}", r.description()),
-                            Err(e) => t!("Connection lost: {0}", format!("{e:#}")),
+                            Err(e) => {
+                                log(format!("built-in engine: lost: {}", format!("{e:#}").replace(&host, "server")));
+                                t!("Connection lost: {0}", format!("{e:#}"))
+                            }
                         };
                         break;
                     }

@@ -153,7 +153,7 @@ fn rdp_draws_types_and_resizes() {
     let s2 = slot.clone();
     let n = Arc::new(AtomicUsize::new(0));
     let s = rdp::start(
-        rdp::Options { host, port, user, password, width: 1024, height: 768, scale: 100, admin: false },
+        rdp::Options { host, port, user, password, width: 1024, height: 768, scale: 100, admin: false, mute: true },
         trust,
         asker(None, true, n.clone()),
         Arc::new(move |f: Vec<u8>| {

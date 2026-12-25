@@ -8,7 +8,10 @@ use crate::{
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 use tauri::{AppHandle, Manager};
 use windows::{
-    Win32::{Foundation::HWND, System::Variant::VARIANT},
+    Win32::{
+        Foundation::{HWND, RECT},
+        System::Variant::VARIANT,
+    },
     core::{GUID, Result},
 };
 
@@ -36,6 +39,8 @@ pub struct Options {
     pub user: String,
     pub password: String,
     pub opt: Opt,
+    /// Let the graphics card decode and draw. Black on some computers, so it is only the second try.
+    pub hardware: bool,
 }
 
 // Rc: events can arrive while we are calling into the control, so no RefCell borrow is held during calls
@@ -63,7 +68,14 @@ pub fn open(
         app.get_webview_window("main").and_then(|w| w.hwnd().ok()).ok_or(t!("The main window was not found."))?;
     let run = || -> Result<()> {
         let mut c = Control::new(HWND(parent.0 as _), &id, r.x, r.y, r.width.max(200), r.height.max(200))?;
-        log(format!("native: created, version {}, {}x{} at {}%", version(&c), r.width, r.height, r.scale));
+        log(format!(
+            "native: created, version {}, {}x{} at {}%, hardware {}",
+            version(&c),
+            r.width,
+            r.height,
+            r.scale,
+            o.hardware
+        ));
         log(format!("native: {}", c.windows()));
         let t = tab.to_string();
         c.listen(EVENTS, move |id, args| {
@@ -141,6 +153,9 @@ fn setup(c: &Control, o: &Options, r: Rect) -> Result<()> {
         let _ = s.put("KeyboardHookMode", 1); // Alt+Tab and the Windows key go to the remote computer while it has focus
         let _ = s.put("AudioRedirectionMode", if o.opt.mute { 2 } else { 0 });
     }
+    if let Err(e) = put_extended(c.unknown(), "EnableHardwareMode", o.hardware.into()) {
+        log(format!("native: EnableHardwareMode: {e}"))
+    }
     let _ = put_extended(c.unknown(), "DesktopScaleFactor", r.scale.clamp(100, 500).into());
     let _ = put_extended(c.unknown(), "DeviceScaleFactor", 100u32.into());
     Ok(())
@@ -190,17 +205,13 @@ pub fn place(tab: &str, r: Rect, show: bool, resize: bool) {
         }
     }
 }
-/// What the user sees in the tab: "picture", "black", "outside" or "unknown".
-pub fn check(tab: &str) -> &'static str {
-    let Some(c) = live(tab) else { return "unknown" };
-    let v = c.view();
-    log(format!("native: shows {v:?}, {}", c.windows()));
-    match v {
-        View::Picture => "picture",
-        View::Black => "black",
-        View::Outside => "outside",
-        View::Unknown => "unknown",
-    }
+/// The part of the screen that should show the remote desktop, or why there is none: "outside" or "unknown".
+pub fn spot(tab: &str) -> std::result::Result<RECT, &'static str> {
+    let Some(c) = live(tab) else { return Err("unknown") };
+    c.spot().map_err(|v| {
+        log(format!("native: not visible, {v:?}, {}", c.windows()));
+        if v == View::Outside { "outside" } else { "unknown" }
+    })
 }
 pub fn focus(tab: &str) {
     if let Some(c) = live(tab) {

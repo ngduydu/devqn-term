@@ -460,12 +460,9 @@ fn stray(root: HWND) -> bool {
     state.1
 }
 
-/// What the user can really see of the control.
+/// Why the control cannot be looked at.
 #[derive(Debug, PartialEq)]
 pub enum View {
-    Picture,
-    /// Every sampled pixel is black.
-    Black,
     /// The control opened a window of its own outside the tab.
     Outside,
     /// Hidden, minimized or covered, so nothing can be said.
@@ -552,50 +549,34 @@ impl Control {
         }
     }
 
-    /// Reads the control's area back from the real screen, which is what the user sees.
-    pub fn view(&self) -> View {
+    /// Where the control is on the screen, if the user can see it now. `capture` then tells what is there.
+    pub fn spot(&self) -> std::result::Result<RECT, View> {
         unsafe {
             let mut r = RECT::default();
             let root = GetAncestor(self.host, GA_ROOT);
             if stray(root) {
-                return View::Outside;
+                return Err(View::Outside);
             }
             if !IsWindowVisible(self.host).as_bool()
                 || IsIconic(root).as_bool()
                 || GetWindowRect(self.host, &mut r).is_err()
             {
-                return View::Unknown;
+                return Err(View::Unknown);
             }
-            let at = |x, y| POINT { x: r.left + (r.right - r.left) * x / 32, y: r.top + (r.bottom - r.top) * y / 32 };
-            let mine = |h: HWND| h == self.host || IsChild(self.host, h).as_bool();
-            let middle = WindowFromPoint(at(16, 16));
-            // Another child of the main window, such as the web view, may have come to the front
-            if !mine(middle) && GetAncestor(middle, GA_ROOT) == root {
-                let _ = SetWindowPos(self.host, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
-                return View::Unknown;
-            }
-            let dc = GetDC(None);
-            let (mut black, mut picture) = (0, false);
-            for p in (1..32).flat_map(|y| (1..32).map(move |x| at(x, y))) {
-                // Windows of other programs may cover parts of ours
-                if !mine(WindowFromPoint(p)) {
+            for (x, y) in [(2, 2), (1, 1), (3, 1), (1, 3), (3, 3)] {
+                let p = POINT { x: r.left + (r.right - r.left) * x / 4, y: r.top + (r.bottom - r.top) * y / 4 };
+                let h = WindowFromPoint(p);
+                if h == self.host || IsChild(self.host, h).as_bool() {
                     continue;
                 }
-                match GetPixel(dc, p.x, p.y).0 {
-                    0 => black += 1,
-                    u32::MAX => {} // outside the screen
-                    _ => {
-                        picture = true;
-                        break;
-                    }
+                // Another child of the main window, such as the web view, may have come to the front
+                if GetAncestor(h, GA_ROOT) == root {
+                    let flags = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE;
+                    let _ = SetWindowPos(self.host, Some(HWND_TOP), 0, 0, 0, 0, flags);
                 }
+                return Err(View::Unknown);
             }
-            ReleaseDC(None, dc);
-            match (picture, black) {
-                (true, _) => View::Picture,
-                (_, 200..) => View::Black,
-                _ => View::Unknown,
-            }
+            Ok(r)
         }
     }
 
@@ -638,6 +619,44 @@ impl Drop for Control {
             let _ = DestroyWindow(self.host);
         }
     }
+}
+
+/// Reads a part of the real screen back, which is what the user sees, and says how many percent are not black.
+/// Copying from the screen waits for the next picture of the monitor, so this must not run on the UI thread.
+pub fn capture(r: RECT) -> Option<u32> {
+    let (w, h) = (r.right - r.left, r.bottom - r.top);
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    let mut px = vec![0u32; w as usize * h as usize];
+    let mut info = BITMAPINFO::default();
+    info.bmiHeader = BITMAPINFOHEADER {
+        biSize: size_of::<BITMAPINFOHEADER>() as u32,
+        biWidth: w,
+        biHeight: -h,
+        biPlanes: 1,
+        biBitCount: 32,
+        ..Default::default()
+    };
+    let lines = unsafe {
+        let screen = GetDC(None);
+        let (dc, bmp) = (CreateCompatibleDC(Some(screen)), CreateCompatibleBitmap(screen, w, h));
+        let old = SelectObject(dc, bmp.into());
+        let ok = BitBlt(dc, 0, 0, w, h, Some(screen), r.left, r.top, SRCCOPY).is_ok();
+        SelectObject(dc, old);
+        let n = if ok {
+            GetDIBits(dc, bmp, 0, h as u32, Some(px.as_mut_ptr().cast()), &mut info, DIB_RGB_COLORS)
+        } else {
+            0
+        };
+        let _ = DeleteObject(bmp.into());
+        let _ = DeleteDC(dc);
+        ReleaseDC(None, screen);
+        n
+    };
+    // Compression can turn black into nearly black
+    let lit = px.iter().filter(|p| p.to_le_bytes()[..3].iter().any(|c| *c > 12)).count();
+    (lines == h).then(|| (lit * 100 / px.len()) as u32)
 }
 
 /// Sets an extended property (IMsRdpExtendedSettings), which IDispatch does not expose.

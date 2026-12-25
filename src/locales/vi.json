@@ -27,7 +27,6 @@
   "Back": "Quay lại",
   "Back to the terminal": "Về terminal",
   "Baud rate": "Tốc độ baud",
-  "Black screen? Change engine": "Màn hình đen? Đổi bộ RDP",
   "Bookmark these two folders": "Đánh dấu hai thư mục này",
   "Bookmarks": "Dấu trang",
   "Both files are the same.": "Hai file giống nhau.",
@@ -412,7 +411,6 @@
   "The FTP server did not answer: {0}": "Server FTP không chào: {0}",
   "The SSH session is not connected.": "Phiên SSH chưa kết nối.",
   "The VNC session has ended.": "Phiên VNC đã kết thúc.",
-  "The Windows RDP control showed no picture, so the built-in engine is used now.": "Bộ RDP của Windows không ra hình, nên app chuyển sang bộ RDP có sẵn trong app.",
   "The app stops here so your file is not overwritten. Back it up, repair or move it, then start the app again.": "App dừng ở đây để không ghi đè lên file của bạn. Hãy sao lưu, sửa hoặc chuyển file đó đi chỗ khác, rồi mở lại app.",
   "The backup was opened": "Đã mở bản sao lưu",
   "The certificate of {0} has changed": "Chứng chỉ của {0} đã khác lần trước",
@@ -493,7 +491,6 @@
   "Upload files": "Tải file lên",
   "Use at least 8 characters.": "Cần ít nhất 8 ký tự.",
   "Use the Windows engine": "Dùng bộ RDP của Windows",
-  "Use the built-in RDP engine instead of the Windows one": "Dùng bộ RDP của app thay cho bộ của Windows",
   "Used recently": "Dùng gần đây",
   "User name": "User",
   "Uses the host if empty": "Để trống thì lấy theo host",
@@ -563,5 +560,8 @@
   "Their saved passwords are deleted too.": "Mật khẩu đã lưu của chúng cũng bị xóa.",
   "Connect to {0} selected": "Kết nối {0} phiên đã chọn",
   "Put into a new folder": "Gom vào thư mục mới",
-  "Delete {0} selected": "Xóa {0} mục đã chọn"
+  "Delete {0} selected": "Xóa {0} mục đã chọn",
+  "Remote Desktop showed no picture. Trying another way...": "Remote Desktop không ra hình. Đang thử cách khác...",
+  "Use the Remote Desktop control of Windows (needed for drives and printers)": "Dùng bộ Remote Desktop của Windows (cần khi chia sẻ ổ đĩa, máy in)",
+  "Use the built-in engine": "Dùng bộ RDP của app"
 }

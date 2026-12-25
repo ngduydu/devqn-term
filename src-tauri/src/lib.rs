@@ -24,6 +24,7 @@ pub mod x11;
 
 use anyhow::Context;
 use ask::{AskFn, AskKind, Asks, Reply, asker};
+use base64::Engine;
 use files::{Entry, Fs, Listing};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -701,6 +702,9 @@ async fn open_rdp(
         rdp::Event::Cursor(e) => {
             let _ = a.emit("screen", Screen { tab: t.clone(), event: e });
         }
+        rdp::Event::Pointer(p) => {
+            let _ = a.emit("pointer", (t.clone(), base64::prelude::BASE64_STANDARD.encode(p)));
+        }
         rdp::Event::FullScreen => {
             let _ = a.emit("screen", Screen { tab: t.clone(), event: "fullscreen" });
         }
@@ -728,7 +732,7 @@ async fn open_rdp(
         }
     });
     #[cfg(windows)]
-    if engine != "rust" && rdpwin::available() {
+    if (engine == "windows" || engine == "hardware") && rdpwin::available() {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let (a, t, events) = (app.clone(), tab.clone(), events.clone());
         let o = rdpwin::Options {
@@ -737,6 +741,7 @@ async fn open_rdp(
             user: node.user.clone(),
             password: password.clone(),
             opt: node.opt.clone(),
+            hardware: engine == "hardware",
         };
         app.run_on_main_thread(move || {
             rdpwin::close(&t);
@@ -770,6 +775,7 @@ async fn open_rdp(
         height: area.height.clamp(200, 8192) as u16,
         scale: area.scale,
         admin: node.opt.admin,
+        mute: node.opt.mute,
     };
     let (trust, attach) = (c.trust.clone(), clipboard(&app, &tab));
     let s = tokio::task::spawn_blocking(move || rdp::start(o, trust, ask_fn, sink(out), events, attach))
@@ -789,17 +795,27 @@ fn rdp_place(app: AppHandle, tab: String, area: Area, show: bool, resize: bool) 
     #[cfg(not(windows))]
     let _ = (app, tab, area, show, resize);
 }
-/// What the Windows RDP control shows right now, see `rdpwin::check`.
+/// What the Windows RDP control shows right now: "picture", "black", "outside" or "unknown".
 #[tauri::command]
 async fn rdp_check(app: AppHandle, tab: String) -> R<&'static str> {
     #[cfg(windows)]
     {
         let (tx, rx) = tokio::sync::oneshot::channel();
         app.run_on_main_thread(move || {
-            let _ = tx.send(rdpwin::check(&tab));
+            let _ = tx.send(rdpwin::spot(&tab));
         })
         .map_err(text)?;
-        rx.await.map_err(text)
+        let area = match rx.await.map_err(text)? {
+            Ok(r) => r,
+            Err(why) => return Ok(why),
+        };
+        let lit = tokio::task::spawn_blocking(move || axhost::capture(area)).await.map_err(text)?;
+        rdp::log(format!("native: shows {}", lit.map_or("?".into(), |n| format!("{n}% picture"))));
+        Ok(match lit {
+            Some(0) => "black",
+            Some(_) => "picture",
+            None => "unknown",
+        })
     }
     #[cfg(not(windows))]
     {

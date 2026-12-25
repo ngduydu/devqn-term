@@ -47,7 +47,7 @@ pub struct Opt {
     pub auto: bool,
     pub color: String,
     pub tunnels: Vec<crate::tunnel::Tunnel>,
-    /// RDP: "rust" uses the fallback engine instead of the Windows one.
+    /// RDP: "windows" uses the control of Windows first. Anything else means the built-in engine.
     pub engine: String,
     pub drives: bool,
     pub printers: bool,

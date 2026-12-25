@@ -14,7 +14,7 @@ Miễn phí, mã nguồn mở (MIT), không giới hạn số phiên. Dùng cho 
 - Tự đẩy file: lưu trên máy là lên server ngay
 - Gõ vào mọi tab SSH cùng lúc, hoặc chạy một lệnh trên nhiều server rồi xem kết quả từng máy
 - Lệnh mẫu có ô hỏi giá trị `{{tên}}`, ghi lại thao tác gõ
-- RDP trên Windows dùng chính bộ Remote Desktop có sẵn của Windows; macOS và Linux dùng IronRDP. Nếu bộ của Windows không ra hình, app tự đổi sang IronRDP
+- RDP dùng bộ riêng của app (IronRDP) trên mọi hệ điều hành: copy/dán, tiếng, đổi cỡ, toàn màn hình. Trên Windows chọn được bộ của hệ thống khi cần chia sẻ ổ đĩa, máy in
 - Bật server HTTP, FTP, TFTP để chia sẻ một thư mục trên máy, không giới hạn thời gian
 - VNC, FTP/FTPS, Telnet, serial, PowerShell, CMD, WSL
 - Quét port, tra DNS, ping, traceroute, bật máy từ xa, tạo SSH key và cài lên server

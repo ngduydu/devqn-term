@@ -38,7 +38,7 @@ uuid = { version = "1", features = ["v4", "serde"] }
 
 # RDP in pure Rust, for all three systems
 ironrdp = { version = "0.19", features = ["input", "pdu"] }
-ironrdp-client = { version = "0.3", features = ["rustls", "clipboard"] }
+ironrdp-client = { version = "0.3", features = ["rustls", "clipboard", "sound"] }
 ironrdp-tls = { version = "0.3", features = ["rustls-verifier"] }
 ironrdp-cliprdr = "0.10"
 ironrdp-cliprdr-native = "0.10"
