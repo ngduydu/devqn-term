@@ -1,8 +1,11 @@
 import { invoke } from '@tauri-apps/api/core';
-import { fold, saveSettings, settings, ui } from './app.svelte';
+import { app, fold, saveSettings, settings, ui } from './app.svelte';
 import { t } from './i18n.svelte';
 import { transfer } from './transfers.svelte';
 import type { Entry, Listing } from './types';
+
+/** Folders of sessions that are not saved. They are forgotten when the app closes. */
+const passing = $state<Record<string, string[]>>({});
 
 export type SortKey = 'name' | 'size' | 'modified' | 'mode';
 
@@ -93,6 +96,34 @@ export class Pane {
       if (here()) this.say(String(e), true);
     }
   }
+  /** Folders used last on this computer or on this server, newest first. */
+  get recent() {
+    const { store, id } = this.history();
+    return store[id] ?? [];
+  }
+  private history() {
+    const tab = app.tabs.find(x => x.id === this.tab);
+    const kept = !this.tab || tab?.stored;
+    return { store: kept ? settings.folders : passing, id: kept ? (tab?.node.Id ?? '') : this.tab };
+  }
+  private remember() {
+    const { path, tab } = this;
+    clearTimeout(this.stay);
+    if (!path) return;
+    // Folders that were only passed on the way are not worth keeping
+    this.stay = window.setTimeout(() => {
+      if (this.path !== path || this.tab !== tab || this.recent[0] === path) return;
+      const { store, id } = this.history();
+      store[id] = [path, ...this.recent.filter(x => x !== path)].slice(0, 20);
+      if (store === settings.folders) saveSettings();
+    }, 1000);
+  }
+  private stay = 0;
+  forget(path: string) {
+    const { store, id } = this.history();
+    store[id] = this.recent.filter(x => x !== path);
+    if (store === settings.folders) saveSettings();
+  }
   private show(r: Listing) {
     const same = r.path === this.path;
     this.path = r.path;
@@ -100,6 +131,7 @@ export class Pane {
     this.list = r.entries;
     this.picked = new Set(same ? r.entries.filter(e => this.picked.has(e.path)).map(e => e.path) : []);
     if (!same) this.filter = '';
+    this.remember();
     if (!same || !r.entries.some(e => e.path === this.cursor)) this.cursor = '';
     if (!this.tab && settings.lastLocal !== r.path) {
       settings.lastLocal = r.path;

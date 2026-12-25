@@ -26,6 +26,7 @@ export const defaults: Settings = {
   editor: '',
   bookmarks: [],
   lastLocal: '',
+  folders: {},
   queueHeight: 190,
   highlight: true,
   toolbarText: true,

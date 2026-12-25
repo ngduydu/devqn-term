@@ -1369,7 +1369,7 @@ dependencies = [
 
 [[package]]
 name = "devqn-term"
-version = "1.6.1"
+version = "1.7.0"
 dependencies = [
  "aes-gcm",
  "anyhow",

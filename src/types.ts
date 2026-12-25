@@ -154,6 +154,8 @@ export interface Settings {
   editor: string;
   bookmarks: Bookmark[];
   lastLocal: string;
+  /** Folders used last, newest first, by session id. This computer has the empty id. */
+  folders: Record<string, string[]>;
   queueHeight: number;
   highlight: boolean;
   toolbarText: boolean;

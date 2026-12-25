@@ -7,7 +7,7 @@
   import Editor from './Editor.svelte';
   import FindDialog from './FindDialog.svelte';
   import Icon from './Icon.svelte';
-  import { settings, size, ui, when } from './app.svelte';
+  import { fold, settings, size, ui, when } from './app.svelte';
   import { t } from './i18n.svelte';
   import { dragged, panes, type Pane, type SortKey } from './pane.svelte';
   import { onArrive, transfer } from './transfers.svelte';
@@ -238,6 +238,39 @@
       drop.then(f => f());
     };
   });
+  // ---- Folders used last, under the path ----
+  let recalling = $state(false),
+    all = $state(false),
+    at = $state(-1);
+  const recalled = $derived.by(() => {
+    if (!recalling || (!all && typed && typed === pane.path)) return [];
+    const q = all ? '' : fold(typed.trim());
+    return pane.recent.filter(x => x !== pane.path && fold(x).includes(q));
+  });
+  function recall(path: string) {
+    recalling = false;
+    typed = path;
+    pane.go(path);
+  }
+  function pathKey(e: KeyboardEvent) {
+    e.stopPropagation();
+    const n = recalled.length;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (n) at = e.key === 'ArrowDown' ? (at + 1) % n : at > 0 ? at - 1 : n - 1;
+      else recalling = all = true;
+    } else if (e.key === 'Enter') {
+      const path = recalled[at] ?? typed;
+      if (path) recall(path);
+      else {
+        recalling = false;
+        pane.go(pane.tab ? '/' : '');
+      }
+    } else if (e.key === 'Escape') {
+      recalling = false;
+      typed = pane.path;
+    }
+  }
   const near = (e: MouseEvent) => {
     e.preventDefault();
     menu = { x: Math.min(e.clientX, innerWidth - 240), y: Math.max(8, Math.min(e.clientY, innerHeight - 400)) };
@@ -263,12 +296,34 @@
       bind:value={typed}
       aria-label={t('Path')}
       spellcheck="false"
-      onkeydown={e => {
-        e.stopPropagation();
-        if (e.key === 'Enter') pane.go(typed || (pane.tab ? '/' : ''));
-        if (e.key === 'Escape') typed = pane.path;
-      }}
+      onfocus={() => ((recalling = true), (all = false), (at = -1))}
+      onclick={() => (recalling = true)}
+      oninput={() => ((recalling = true), (all = false), (at = -1))}
+      onblur={() => (recalling = false)}
+      onkeydown={pathKey}
     />
+    {#if recalled.length}
+      <!-- The path keeps the focus, or the list would close before the click -->
+      <div
+        class="recent"
+        role="listbox"
+        tabindex="-1"
+        onpointerdown={e => e.preventDefault()}
+        onmousedown={e => e.preventDefault()}
+      >
+        <small>{t('Recent folders')}</small>
+        {#each recalled as path, i (path)}
+          <div class={['past', { at: i === at }]} role="option" aria-selected={i === at}>
+            <button class="go" tabindex="-1" title={path} onclick={() => recall(path)}>
+              <bdi dir="ltr">{path}</bdi>
+            </button>
+            <button class="flat" tabindex="-1" title={t('Remove from the list')} onclick={() => pane.forget(path)}>
+              <Icon name="close" />
+            </button>
+          </div>
+        {/each}
+      </div>
+    {/if}
     <button class="flat" title={t('Refresh (F5)')} onclick={pane.refresh}><Icon name="refresh" /></button>
     <button
       class={['flat', { on: filtering }]}
@@ -449,6 +504,7 @@
     box-shadow: inset 0 0 0 2px var(--teal);
   }
   .path {
+    position: relative;
     display: flex;
     gap: 2px;
     padding: 5px 6px;
@@ -457,6 +513,47 @@
   .path input {
     margin: 0 4px;
     padding: 4px 8px;
+  }
+  .recent {
+    position: absolute;
+    z-index: 30;
+    top: 100%;
+    left: 6px;
+    right: 6px;
+    max-height: min(360px, 50vh);
+    overflow: auto;
+    padding: 4px;
+    background: var(--bar);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    box-shadow: 0 8px 24px #0006;
+  }
+  .recent small {
+    display: block;
+    padding: 4px 8px;
+    color: var(--dim);
+  }
+  .past {
+    display: flex;
+    align-items: center;
+    border-radius: 6px;
+  }
+  .past:hover,
+  .past.at {
+    background: var(--pick);
+  }
+  /* A long path loses its start, not the folder itself */
+  .go {
+    display: block;
+    flex: 1;
+    min-width: 0;
+    padding: 5px 8px;
+    background: none;
+    direction: rtl;
+    text-align: left;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .filter {
     margin: 0 8px 6px;
