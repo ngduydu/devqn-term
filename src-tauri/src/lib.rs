@@ -398,6 +398,16 @@ async fn open_terminal(
     c.queue.retry_tab(&tab);
     if ssh.is_some() {
         for t in node.opt.tunnels.iter().filter(|t| t.auto).cloned() {
+            // A second tab of the same session finds the port taken by the first one, and can use it
+            let taken = c
+                .terminals
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(k, x)| *k != tab && x.tunnels.lock().unwrap().contains_key(&t.id));
+            if taken {
+                continue;
+            }
             let what = t.port;
             if let Err(e) = tunnel_start(app.clone(), app.state(), tab.clone(), t).await {
                 let _ = app.emit("notice", format!("Tunnel port {what}: {e}"));
@@ -475,21 +485,22 @@ async fn tunnel_start(_app: AppHandle, c: State<'_, Core>, tab: String, tunnel: 
     Ok(port)
 }
 #[tauri::command]
-fn tunnel_stop(c: State<Core>, tab: String, id: String) {
-    if let Some(t) = c.terminals.lock().unwrap().get(&tab)
-        && let Some(s) = t.tunnels.lock().unwrap().remove(&id)
-    {
-        s.cancel()
+fn tunnel_stop(c: State<Core>, id: String) {
+    for t in c.terminals.lock().unwrap().values() {
+        if let Some(s) = t.tunnels.lock().unwrap().remove(&id) {
+            s.cancel()
+        }
     }
 }
+/// Ids of all running tunnels. Two tabs of one session share them.
 #[tauri::command]
-fn tunnel_list(c: State<Core>, tab: String) -> Vec<String> {
+fn tunnel_list(c: State<Core>) -> Vec<String> {
     c.terminals
         .lock()
         .unwrap()
-        .get(&tab)
-        .map(|t| t.tunnels.lock().unwrap().keys().cloned().collect())
-        .unwrap_or_default()
+        .values()
+        .flat_map(|t| t.tunnels.lock().unwrap().keys().cloned().collect::<Vec<_>>())
+        .collect()
 }
 
 #[derive(Serialize)]

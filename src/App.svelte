@@ -103,17 +103,20 @@
       save();
     }
   }
-  function saved(n: Node) {
+  function saved(n: Node, connect: boolean) {
     const d = dialog!;
     dialog = null;
     if (d.isNew) d.list.push(n);
     else Object.assign(d.node, { ...n, Children: d.node.Children });
     save();
+    const kept = connect && byId(n.Id);
+    if (kept) openTab(kept);
   }
   function duplicate(n: Node) {
     const copies: [string, string][] = [];
     const copy = (x: Node): Node => {
       const c = { ...x, Id: crypto.randomUUID(), Children: x.Children.map(copy) };
+      c.Opt = { ...x.Opt, tunnels: x.Opt.tunnels.map(y => ({ ...y, id: crypto.randomUUID() })) };
       if (isSession(x)) copies.push([x.Id, c.Id]);
       return c;
     };
@@ -229,7 +232,7 @@
   // ---- Snippets ----
   async function runSnippet(s: Snippet) {
     const tab = current;
-    if (tab?.state !== 'on') return;
+    if (tab?.state !== 'on') return toast(t('Open a session first.'), true);
     let text = s.text;
     for (const name of new Set([...s.text.matchAll(/\{\{(.+?)\}\}/g)].map(m => m[1]))) {
       const v = await ui.push({ title: name, text: s.name, kind: 'text' });
@@ -531,12 +534,13 @@
       {@render tool(
         'folder',
         t('File manager'),
-        () =>
-          current?.node.Kind === 'Ssh'
-            ? (current.files = !current.files)
-            : toast(t('Open an SSH session first.'), true),
+        () => {
+          if (current?.node.Kind === 'Ssh') current.files = !current.files;
+          else if (current?.node.Kind !== 'Sftp' && current?.node.Kind !== 'Ftp')
+            toast(t('Open an SSH session first.'), true);
+        },
         t('Files'),
-        current?.files && current.node.Kind === 'Ssh'
+        current?.node.Kind === 'Sftp' || current?.node.Kind === 'Ftp' || (current?.files && current.node.Kind === 'Ssh')
       )}
       {@render tool(
         'tunnel',

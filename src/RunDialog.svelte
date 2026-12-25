@@ -1,7 +1,7 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
   import Modal from './Modal.svelte';
-  import { app, chain, walk } from './app.svelte';
+  import { app, chain, chosen, fold, ui, walk } from './app.svelte';
   import { t } from './i18n.svelte';
 
   let { onclose }: { onclose: () => void } = $props();
@@ -11,18 +11,35 @@
     open: boolean;
   }
   const hosts = [...walk(app.sessions)].filter(n => n.Kind === 'Ssh');
-  let picked = $state<string[]>([]),
+  // What is selected in the session tree is what the person came here for
+  let picked = $state([...walk(chosen())].filter(n => n.Kind === 'Ssh').map(n => n.Id)),
+    filter = $state(''),
     command = $state(''),
     rows = $state<Record<string, Row>>({}),
     busy = $state(false);
   const id = crypto.randomUUID();
-  let stopped = false;
+  let stopped = $state(false);
+  const shown = $derived(hosts.filter(n => fold(`${n.Name}\n${n.Host}\n${n.Note}`).includes(fold(filter.trim()))));
+  const all = $derived(shown.length > 0 && shown.every(n => picked.includes(n.Id)));
   const done = $derived(Object.values(rows).filter(r => r.state === 'ok' || r.state === 'bad').length);
 
   async function run(e: Event) {
     e.preventDefault();
     if (!picked.length || !command.trim() || busy) return;
+    // One question for every server without a user name, before anything runs
+    let user = 'root';
+    if (hosts.some(n => picked.includes(n.Id) && !n.User)) {
+      const r = await ui.push({
+        title: t('Which user name?'),
+        text: t('Some of these sessions have no user name.'),
+        value: user,
+        kind: 'text'
+      });
+      if (!r?.text.trim()) return;
+      user = r.text.trim();
+    }
     busy = true;
+    stopped = false;
     rows = Object.fromEntries(picked.map(p => [p, { state: 'wait', output: '', open: false }]));
     const queue = hosts.filter(n => picked.includes(n.Id));
     const worker = async () => {
@@ -32,7 +49,7 @@
         try {
           const r = await invoke<{ output: string; code: number | null }>('run_command', {
             tab: `${id}-${n.Id}`,
-            node: { ...$state.snapshot(n), User: n.User || 'root' },
+            node: { ...$state.snapshot(n), User: n.User || user },
             via: chain(n),
             command
           });
@@ -64,18 +81,30 @@
     <label>
       {t('Command')}<input class="mono" bind:value={command} spellcheck="false" placeholder="uptime; df -h /" />
     </label>
+    {#if hosts.length > 8}<input
+        bind:value={filter}
+        placeholder={t('Filter sessions')}
+        aria-label={t('Filter sessions')}
+        onkeydown={e => {
+          if (e.key === 'Enter') e.preventDefault();
+        }}
+      />{/if}
     <div class="hosts">
       <div class="head">
         <label class="check">
           <input
             type="checkbox"
-            checked={picked.length === hosts.length && hosts.length > 0}
-            onchange={e => (picked = e.currentTarget.checked ? hosts.map(h => h.Id) : [])}
+            checked={all}
+            disabled={busy || !shown.length}
+            onchange={() => {
+              const ids = shown.map(h => h.Id);
+              picked = all ? picked.filter(p => !ids.includes(p)) : [...new Set([...picked, ...ids])];
+            }}
           />
-          {t('All SSH servers')}
+          {filter.trim() ? t('All shown here') : t('All SSH servers')}
         </label><span>{busy || done ? `${done} / ${Object.keys(rows).length}` : t('{0} selected', picked.length)}</span>
       </div>
-      {#each hosts as n (n.Id)}
+      {#each shown as n (n.Id)}
         {const r = $derived(rows[n.Id])}
         <div class="host">
           <label class="check">
@@ -93,7 +122,7 @@
             </button>{/if}
         </div>
         {#if r?.open && r.output}<pre class="mono">{r.output}</pre>{/if}
-      {:else}<p>{t('Add SSH sessions first.')}</p>{/each}
+      {:else}<p>{hosts.length ? t('No session matches.') : t('Add SSH sessions first.')}</p>{/each}
     </div>
     <p>{t('The command runs without a terminal, so programs that ask questions will not work.')}</p>
     <div class="actions">
@@ -105,7 +134,9 @@
         }}
       >
         {t('Close')}
-      </button><button class="main" disabled={busy || !picked.length || !command.trim()}>
+      </button>{#if busy}<button type="button" onclick={() => (stopped = true)} disabled={stopped}>
+          {t('Stop')}
+        </button>{/if}<button class="main" disabled={busy || !picked.length || !command.trim()}>
         {busy ? t('Working...') : t('Run')}
       </button>
     </div>

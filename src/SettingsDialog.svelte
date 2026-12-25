@@ -1,6 +1,6 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
-  import { save as saveFile } from '@tauri-apps/plugin-dialog';
+  import { open as openFile, save as saveFile } from '@tauri-apps/plugin-dialog';
   import Modal from './Modal.svelte';
   import { app, isSession, saveSettings, settings, toast, ui, unlock, walk } from './app.svelte';
   import { languages, setLanguage, t } from './i18n.svelte';
@@ -44,6 +44,10 @@
       ui.alert(t('Not saved'), String(e));
     }
     refresh();
+  }
+  async function pickEditor() {
+    const f = await openFile({ title: t('Choose the program'), multiple: false });
+    if (f) settings.editor = f;
   }
   async function exportAll() {
     const path = await saveFile({
@@ -96,9 +100,22 @@
       </label>
     </div>
     <div class="row">
-      <label>{t('Font size')}<input type="number" min="7" max="40" bind:value={settings.fontSize} /></label>
       <label>
-        {t('Lines to keep')}<input type="number" min="100" max="200000" step="1000" bind:value={settings.scrollback} />
+        {t('Font size')}<input
+          type="number"
+          min="7"
+          max="40"
+          bind:value={() => settings.fontSize, v => (settings.fontSize = v || 14)}
+        />
+      </label>
+      <label>
+        {t('Lines to keep')}<input
+          type="number"
+          min="100"
+          max="200000"
+          step="1000"
+          bind:value={() => settings.scrollback, v => (settings.scrollback = v || 20000)}
+        />
       </label>
     </div>
     {@render check(t('Copy when text is selected'), 'copyOnSelect')}
@@ -129,11 +146,13 @@
       </label>
     </div>
     <label>
-      {t('Editor for files (F4)')}<input
-        bind:value={settings.editor}
-        placeholder={t('Default program of the system')}
-        spellcheck="false"
-      />
+      {t('Editor for files (F4)')}<span class="row">
+        <input
+          bind:value={() => settings.editor, v => (settings.editor = v.replace(/^\s*"(.*)"\s*$/, '$1'))}
+          placeholder={t('The editor of this app')}
+          spellcheck="false"
+        /><button class="fit" type="button" onclick={pickEditor}>{t('Choose')}</button>
+      </span>
     </label>
     <label class="check">
       <input type="checkbox" bind:checked={settings.keepTime} onchange={setup} />
@@ -152,7 +171,15 @@
       {/if}
     </div>
     <div class="row"><button class="fit" onclick={exportAll}>{t('Export sessions')}</button></div>
-    <p>{t('Data folder: {0}', folder)}</p>
+    <p>
+      {t('Data folder: {0}', folder)}
+      <button
+        class="fit"
+        onclick={() => invoke('open_local', { path: folder }).catch(e => ui.alert(t('Notice'), String(e)))}
+      >
+        {t('Open folder')}
+      </button>
+    </p>
   </div>
   <div class="actions"><button class="main" onclick={onclose}>{t('Done')}</button></div>
 </Modal>

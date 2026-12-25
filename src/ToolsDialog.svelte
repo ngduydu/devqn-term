@@ -1,10 +1,10 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
-  import { save as saveFile } from '@tauri-apps/plugin-dialog';
+  import { open as openFile, save as saveFile } from '@tauri-apps/plugin-dialog';
   import { writeText } from '@tauri-apps/plugin-clipboard-manager';
   import Modal from './Modal.svelte';
   import Servers from './Servers.svelte';
-  import { app, openShell } from './app.svelte';
+  import { app, byId, openShell, save, ui } from './app.svelte';
   import { t } from './i18n.svelte';
 
   let { onclose }: { onclose: () => void } = $props();
@@ -22,7 +22,8 @@
     mac = $state('');
   let comment = $state('devqn-term'),
     pass = $state(''),
-    publicKey = $state('');
+    publicKey = $state(''),
+    keyPath = $state('');
   const windows = navigator.userAgent.includes('Windows');
 
   async function run(f: () => Promise<string>) {
@@ -64,6 +65,9 @@
         ? t('Open ports: {0}', '\n' + open.map(p => `${p}${names[p] ? '  ' + names[p] : ''}`).join('\n'))
         : t('No open ports found.');
     });
+  const enter = (e: KeyboardEvent) => {
+    if (e.key === 'Enter' && host.trim() && !busy) scan();
+  };
   // The host is passed as one argument, never through a shell
   function command(name: string, cmd: string[]) {
     if (!host.trim() || host.trim().startsWith('-')) return;
@@ -75,12 +79,34 @@
     if (path)
       await run(async () => {
         publicKey = await invoke<string>('make_key', { path, comment, passphrase: pass });
+        keyPath = path;
         return t('Private key saved to {0}. Never share it. Public key:', path) + '\n\n' + publicKey;
       });
+  }
+  /** Takes a key that exists already. The public half lies next to it, with the ending .pub. */
+  async function pickKey() {
+    const f = await openFile({ title: t('Choose a public key (.pub)'), multiple: false });
+    if (!f) return;
+    await run(async () => {
+      const path = f.endsWith('.pub') ? f : f + '.pub';
+      const text = new TextDecoder().decode(await invoke<ArrayBuffer>('fs_read', { tab: '', path })).trim();
+      if (!/^(ssh|ecdsa|sk-)\S* \S+/.test(text)) throw t('This is not a public key.');
+      [publicKey, keyPath] = [text, path.slice(0, -4)];
+      return text;
+    });
   }
   const install = () =>
     run(async () => {
       await invoke('install_key', { tab: tab!.id, public: publicKey });
+      const n = tab!.stored ? byId(tab!.node.Id) : null;
+      if (
+        n &&
+        n.KeyPath !== keyPath &&
+        (await ui.confirm(t('Sign in with this key from now on?'), `${n.Name}\n${keyPath}`, t('Use this key')))
+      ) {
+        n.KeyPath = keyPath;
+        save();
+      }
       return t('Added to {0}. You can now sign in with this key.', tab!.node.Name);
     });
   const tabs: [Tool, string][] = [
@@ -107,8 +133,10 @@
   </div>
   <div class="form">
     {#if tool === 'network'}
-      <label>{t('Host or IP')}<input bind:value={host} spellcheck="false" /></label>
-      <label>{t('Ports to check')}<input class="mono" bind:value={ports} spellcheck="false" /></label>
+      <label>{t('Host or IP')}<input bind:value={host} spellcheck="false" onkeydown={enter} /></label>
+      <label>
+        {t('Ports to check')}<input class="mono" bind:value={ports} spellcheck="false" onkeydown={enter} />
+      </label>
       <p>{t('Only scan computers you manage.')}</p>
       <div class="row buttons">
         <button class="main fit" disabled={busy || !host} onclick={scan}>
@@ -145,6 +173,7 @@
       </label>
       <div class="row buttons">
         <button class="main fit" disabled={busy} onclick={makeKey}>{t('Create an Ed25519 key')}</button>
+        <button class="fit" disabled={busy} onclick={pickKey}>{t('Use a key I have')}</button>
         {#if publicKey}<button class="fit" onclick={() => writeText(publicKey)}>
             {t('Copy public key')}
           </button>{#if tab?.node.Kind === 'Ssh' && tab.state === 'on'}<button

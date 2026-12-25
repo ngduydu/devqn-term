@@ -14,24 +14,29 @@
     tab,
     path,
     text,
+    encode,
     onclose,
     onsaved
-  }: { tab: string; path: string; text: string; onclose: () => void; onsaved: () => void } = $props();
+  }: {
+    tab: string;
+    path: string;
+    text: string;
+    encode: (s: string) => string;
+    onclose: () => void;
+    onsaved: () => void;
+  } = $props();
   let el: HTMLDivElement,
     view: EditorView,
     dirty = $state(false),
     busy = $state(false),
     note = $state('');
-  // Keep the line endings of the original file
-  // svelte-ignore state_referenced_locally
-  const crlf = text.includes('\r\n');
   async function save() {
     if (busy) return;
     busy = true;
     note = t('Saving...');
     const doc = view.state.doc;
     try {
-      await invoke('fs_write', { tab, path, content: view.state.sliceDoc().replace(/\n/g, crlf ? '\r\n' : '\n') });
+      await invoke('fs_write', { tab, path, content: encode(view.state.sliceDoc()) });
       dirty = !doc.eq(view.state.doc);
       note = t('Saved.');
       onsaved();

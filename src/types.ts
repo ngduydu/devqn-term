@@ -157,6 +157,9 @@ export interface Settings {
   /** Folders used last, newest first, by session id. This computer has the empty id. */
   folders: Record<string, string[]>;
   queueHeight: number;
+  /** The files next to an SSH terminal. */
+  filePanel: boolean;
+  filePanelWidth: number;
   highlight: boolean;
   toolbarText: boolean;
   /** Ids of the sessions used last, newest first. */

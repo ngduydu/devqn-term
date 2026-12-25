@@ -233,6 +233,15 @@ svg {
   gap: 8px;
   margin-top: 18px;
 }
+/* The buttons stay in sight in a dialog that is taller than the window */
+dialog .actions {
+  position: sticky;
+  bottom: -20px;
+  margin-bottom: -20px;
+  padding: 10px 0 20px;
+  margin-top: 8px;
+  background: var(--bar);
+}
 .empty {
   color: var(--dim);
 }

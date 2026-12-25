@@ -28,8 +28,6 @@
     findBox = $state<HTMLInputElement>();
   let finding = $state(false),
     query = $state(''),
-    files = $state(true),
-    width = $state(300),
     menu = $state<{ x: number; y: number } | null>(null),
     start = $state(''),
     why = $state(''),
@@ -151,8 +149,13 @@
   function openMenu(e: MouseEvent) {
     menu = { x: Math.min(e.clientX, innerWidth - 260), y: Math.max(8, Math.min(e.clientY, innerHeight - 370)) };
   }
+  function showFiles(on: boolean) {
+    settings.filePanel = on;
+    saveSettings();
+  }
   function zoom(step: number) {
     settings.fontSize = step ? Math.min(40, Math.max(7, settings.fontSize + step)) : 14;
+    saveSettings();
   }
 
   term.attachCustomKeyEventHandler(e => {
@@ -246,12 +249,12 @@
       </div>
     {:else if tab.files}
       <div class="files wide"><FileManager {tab} {active} {start} onback={() => (tab.files = false)} /></div>
-    {:else if kind === 'Ssh' && single && files}
-      <div class="files" style:width="{width}px">
+    {:else if kind === 'Ssh' && single && settings.filePanel}
+      <div class="files" style:width="{settings.filePanelWidth}px">
         <Files
           {tab}
           {active}
-          onhide={() => (files = false)}
+          onhide={() => showFiles(false)}
           onmanager={path => {
             start = path;
             tab.files = true;
@@ -261,14 +264,17 @@
       <div
         class="split"
         onpointerdown={e => {
-          const w = width;
-          drag(e, d => (width = Math.min(800, Math.max(200, w + d))));
+          const w = settings.filePanelWidth;
+          drag(e, d => {
+            settings.filePanelWidth = Math.min(800, Math.max(200, w + d));
+            saveSettings();
+          });
         }}
         role="separator"
         aria-orientation="vertical"
       ></div>
     {:else if kind === 'Ssh' && single}
-      <button class="flat show" title={t('Show files')} onclick={() => (files = true)}><Icon name="side" /></button>
+      <button class="flat show" title={t('Show files')} onclick={() => showFiles(true)}><Icon name="side" /></button>
     {/if}
     <div
       class={['term', { gone: filesOnly || tab.files }]}

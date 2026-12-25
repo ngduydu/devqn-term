@@ -28,6 +28,8 @@ export const defaults: Settings = {
   lastLocal: '',
   folders: {},
   queueHeight: 190,
+  filePanel: true,
+  filePanelWidth: 300,
   highlight: true,
   toolbarText: true,
   recent: []
@@ -304,6 +306,16 @@ export function toast(text: string, bad = false) {
 }
 
 // ---- Text helpers ----
+/** Text of a file, and how to turn an edited copy back into the same kind of file: line ends and byte order mark. */
+export function decode(b: ArrayBuffer) {
+  const raw = new TextDecoder('utf-8', { ignoreBOM: true }).decode(b);
+  const mark = raw.startsWith('\uFEFF') ? '\uFEFF' : '',
+    crlf = raw.includes('\r\n');
+  return {
+    text: raw.slice(mark.length),
+    encode: (s: string) => mark + (crlf ? s.replace(/\r?\n/g, '\r\n') : s)
+  };
+}
 /** Lower case without accents, so "tai chinh" finds "Tài chính". */
 export const fold = (s: string) => s.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replace(/đ/g, 'd');
 export const size = (n: number) =>

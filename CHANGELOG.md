@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.8.0
+
+- The path box has an arrow that lists the folders opened recently
+- Saving in the built-in editor keeps the byte order mark of a file. PowerShell scripts and other Windows files with
+  accents broke without it
+- VNC: copy and paste text in both directions, full screen, and servers that ask for a user name. Cancelling the
+  password closes the connection
+- Telnet shows what you type when the server does not, and Enter works with services that are not Telnet
+- Tunnels can be edited. An empty port on this computer means the same port as the target, and a second tab of a session
+  no longer complains that its tunnels are already open
+- New sessions can be saved and connected with one click
+- Settings: browse for the editor, and open the data folder
+- Run on many servers: filter the list, start with the selected sessions, stop, and choose the user name
+- SSH keys: install a key you already have, and use it for the session right away
+- Wake-on-LAN goes out through every network card
+- "Always start in these folders" also works in tabs opened with "Open files only"
+- The app remembers the size of the terminal text and of the files next to it
+
 ## 1.7.1
 
 - F4 on a file of this computer opens the editor chosen in Settings too, as on a server

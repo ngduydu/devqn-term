@@ -7,7 +7,7 @@
   import SyncDialog from './SyncDialog.svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { listen } from '@tauri-apps/api/event';
-  import { app, drag, reconnect, save, saveSettings, settings, toast, ui } from './app.svelte';
+  import { app, byId, drag, reconnect, save, saveSettings, settings, toast, ui } from './app.svelte';
   import { t } from './i18n.svelte';
   import { Pane } from './pane.svelte';
   import type { Bookmark, Entry, Tab } from './types';
@@ -153,15 +153,18 @@
       remote: right.path
     });
     saveSettings();
+    toast(t('Bookmark added.'));
   }
   function openBookmark(b: Bookmark) {
     if (b.local && !left.tab) left.go(b.local);
     right.go(b.remote);
   }
   function setStart() {
-    tab.node.Opt.localDir = left.tab ? '' : left.path;
-    tab.node.Opt.remoteDir = right.path;
+    // "Open files only" works on a copy, so change the session itself too
+    for (const n of [tab.node, byId(tab.node.Id)])
+      if (n) n.Opt = { ...n.Opt, localDir: left.tab ? '' : left.path, remoteDir: right.path };
     save();
+    toast(t('This session now starts in these folders.'));
   }
 </script>
 

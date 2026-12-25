@@ -2,7 +2,10 @@
   import { onMount } from 'svelte';
   import { Channel, invoke } from '@tauri-apps/api/core';
   import { listen } from '@tauri-apps/api/event';
+  import { getCurrentWindow } from '@tauri-apps/api/window';
+  import { readText, writeText } from '@tauri-apps/plugin-clipboard-manager';
   import RFB from '@novnc/novnc';
+  import Icon from './Icon.svelte';
   import { app, chain, ui } from './app.svelte';
   import { t } from './i18n.svelte';
   import type { Node, Tab } from './types';
@@ -12,7 +15,10 @@
     why = $state(''),
     rfb: RFB | undefined,
     mounted = $state(false),
+    full = $state(false),
     failed = false;
+  /** Text both sides have, so that it does not go back and forth. */
+  let shared = '';
 
   /** Looks like a WebSocket to noVNC, but the bytes travel through Rust. */
   function socket() {
@@ -64,7 +70,18 @@
       failed = false;
       if (active) rfb?.focus();
     });
-    rfb.addEventListener('credentialsrequired', async () => {
+    rfb.addEventListener('credentialsrequired', async e => {
+      const types: string[] = (e as CustomEvent).detail.types;
+      let username = tab.node.User;
+      if (types.includes('username') && !username) {
+        const u = await ui.push({ title: t('Which user name?'), text: tab.node.Host, kind: 'text', tab: tab.id });
+        if (!u) {
+          invoke('close_tab', { tab: tab.id, keep: true });
+          return stop(t('Cancelled.'));
+        }
+        username = u.text.trim();
+      }
+      if (!types.includes('password')) return rfb?.sendCredentials({ username, password: '', target: '' });
       const saved = tab.stored && !failed ? await invoke<string | null>('vnc_password', { id: tab.node.Id }) : null;
       const r =
         saved !== null
@@ -77,26 +94,41 @@
               tab: tab.id
             });
       if (!r) {
-        invoke('close_tab', { tab: tab.id });
+        invoke('close_tab', { tab: tab.id, keep: true });
         return stop(t('Cancelled.'));
       }
       if (r.save)
         invoke('set_password', { id: tab.node.Id, password: r.text }).catch(e =>
           ui.alert(t('The password was not saved'), String(e))
         );
-      rfb?.sendCredentials({ username: tab.node.User, password: r.text, target: '' });
+      rfb?.sendCredentials({ username, password: r.text, target: '' });
     });
     rfb.addEventListener('securityfailure', () => {
       failed = true;
       why = t('Sign-in refused: wrong password.');
     });
-    rfb.addEventListener('clipboard', e =>
-      navigator.clipboard?.writeText((e as CustomEvent).detail.text).catch(() => {})
-    );
+    rfb.addEventListener('clipboard', e => {
+      shared = (e as CustomEvent).detail.text;
+      writeText(shared).catch(() => {});
+    });
+  }
+  /** Gives the server what was copied on this computer, just before it can be pasted there. */
+  async function offer() {
+    if (tab.state !== 'on') return;
+    const text = await readText().catch(() => '');
+    if (!text || text === shared) return;
+    shared = text;
+    rfb?.clipboardPasteFrom(text);
+  }
+  async function toggle() {
+    full = !full;
+    await getCurrentWindow().setFullscreen(full);
+    rfb?.focus();
   }
   function stop(reason: string) {
     tab.state = 'off';
     why ||= reason;
+    if (full) toggle();
     rfb = undefined;
   }
 
@@ -108,6 +140,7 @@
     return () => {
       off.then(f => f());
       rfb?.disconnect();
+      if (full) getCurrentWindow().setFullscreen(false);
     };
   });
   let started = -1;
@@ -123,7 +156,8 @@
   });
 </script>
 
-<div class="wrap">
+<svelte:window onfocus={offer} />
+<div class={['wrap', { full }]}>
   <div class="bar">
     <span>{tab.node.Host}:{tab.node.Port}</span><button
       class="flat"
@@ -132,9 +166,13 @@
     >
       Ctrl+Alt+Del
     </button>
+    <button class="flat" disabled={tab.state !== 'on'} onclick={toggle}>
+      <Icon name="full" />
+      {full ? t('Exit full screen') : t('Full screen')}
+    </button>
   </div>
   <div class="view">
-    <div class="box" bind:this={box}></div>
+    <div class="box" bind:this={box} onfocusin={offer}></div>
     {#if tab.state === 'off'}<div class="over">
         <p>{why}</p>
         <button class="main" onclick={connect}>{t('Reconnect')}</button>
@@ -147,6 +185,12 @@
     display: flex;
     flex-direction: column;
     height: 100%;
+  }
+  .full {
+    position: fixed;
+    inset: 0;
+    z-index: 30;
+    background: #000;
   }
   .bar {
     display: flex;

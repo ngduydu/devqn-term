@@ -25,7 +25,12 @@
   }
 
   const items = $derived<Item[]>([
-    ...app.tabs.map(x => ({ name: x.node.Name, detail: t('Open tab'), kind: x.node.Kind, run: () => show(x.id) })),
+    ...app.tabs.map(x => ({
+      name: x.title ?? x.node.Name,
+      detail: t('Open tab'),
+      kind: x.node.Kind,
+      run: () => show(x.id)
+    })),
     ...[...walk(app.sessions)].filter(isSession).map(n => ({
       name: n.Name,
       detail: address(n) + (n.Note ? '  ' + n.Note : ''),

@@ -7,7 +7,7 @@
   import Editor from './Editor.svelte';
   import FindDialog from './FindDialog.svelte';
   import Icon from './Icon.svelte';
-  import { fold, settings, size, ui, when } from './app.svelte';
+  import { decode, fold, settings, size, ui, when } from './app.svelte';
   import { t } from './i18n.svelte';
   import { dragged, panes, type Pane, type SortKey } from './pane.svelte';
   import { onArrive, transfer } from './transfers.svelte';
@@ -39,7 +39,7 @@
   } = $props();
 
   const ROW = 26;
-  let box: HTMLDivElement, rows: HTMLDivElement;
+  let box: HTMLDivElement, rows: HTMLDivElement, pathBox: HTMLInputElement;
   let typed = $state(''),
     top = $state(0),
     height = $state(400),
@@ -48,7 +48,7 @@
     finding = $state(false),
     filtering = $state(false);
   let menu = $state<{ x: number; y: number } | null>(null),
-    edit = $state<{ path: string; text: string } | null>(null);
+    edit = $state.raw<{ path: string; text: string; encode: (s: string) => string } | null>(null);
   const first = $derived(Math.max(0, Math.floor(top / ROW) - 6));
   const part = $derived(pane.shown.slice(first, first + Math.ceil(height / ROW) + 12));
   const bytes = $derived(pane.sel.reduce((n, e) => n + (e.dir ? 0 : e.size), 0));
@@ -78,10 +78,10 @@
     else editHere(x);
   }
   async function editHere(x: Entry) {
-    const text = await pane.run(t('Opening...'), async () =>
-      new TextDecoder().decode(await invoke<ArrayBuffer>('fs_read', { tab: pane.tab, path: x.path }))
+    const file = await pane.run(t('Opening...'), async () =>
+      decode(await invoke<ArrayBuffer>('fs_read', { tab: pane.tab, path: x.path }))
     );
-    if (text !== undefined) edit = { path: x.path, text };
+    if (file) edit = { path: x.path, ...file };
   }
   const editOutside = (x: Entry) =>
     pane.run(t('Opening...'), () =>
@@ -243,10 +243,17 @@
     all = $state(false),
     at = $state(-1);
   const recalled = $derived.by(() => {
-    if (!recalling || (!all && typed && typed === pane.path)) return [];
-    const q = all ? '' : fold(typed.trim());
+    if (!recalling || (!all && typed === pane.path && typed)) return [];
+    if (all) return pane.recent.filter(x => x !== pane.path);
+    const q = fold(typed.trim());
     return pane.recent.filter(x => x !== pane.path && fold(x).includes(q));
   });
+  /** The arrow opens the whole list, and closes it again. */
+  function unfold() {
+    const open = recalling && all;
+    pathBox.focus();
+    [recalling, all, at] = [!open, !open, -1];
+  }
   function recall(path: string) {
     recalling = false;
     typed = path;
@@ -292,17 +299,31 @@
     {#if !pane.tab && windows}<button class="flat" title={t('Drives')} onclick={() => pane.go('')}>
         <Icon name="pc" />
       </button>{/if}
-    <input
-      bind:value={typed}
-      aria-label={t('Path')}
-      spellcheck="false"
-      onfocus={() => ((recalling = true), (all = false), (at = -1))}
-      onclick={() => (recalling = true)}
-      oninput={() => ((recalling = true), (all = false), (at = -1))}
-      onblur={() => (recalling = false)}
-      onkeydown={pathKey}
-    />
-    {#if recalled.length}
+    <div class="where">
+      <input
+        bind:this={pathBox}
+        bind:value={typed}
+        aria-label={t('Path')}
+        spellcheck="false"
+        onfocus={() => ((recalling = true), (all = false), (at = -1))}
+        onclick={() => (recalling = true)}
+        oninput={() => ((recalling = true), (all = false), (at = -1))}
+        onblur={() => (recalling = false)}
+        onkeydown={pathKey}
+      />
+      <button
+        class={['flat', 'past-all', { on: recalling && all }]}
+        tabindex="-1"
+        title={t('Recent folders')}
+        aria-label={t('Recent folders')}
+        aria-expanded={recalling && all}
+        onmousedown={e => e.preventDefault()}
+        onclick={unfold}
+      >
+        <Icon name="down" size={13} />
+      </button>
+    </div>
+    {#if recalled.length || (recalling && all)}
       <!-- The path keeps the focus, or the list would close before the click -->
       <div
         class="recent"
@@ -312,6 +333,7 @@
         onmousedown={e => e.preventDefault()}
       >
         <small>{t('Recent folders')}</small>
+        {#if !recalled.length}<p>{t('No other folders yet. The ones you open are listed here.')}</p>{/if}
         {#each recalled as path, i (path)}
           <div class={['past', { at: i === at }]} role="option" aria-selected={i === at}>
             <button class="go" tabindex="-1" title={path} onclick={() => recall(path)}>
@@ -488,6 +510,7 @@
     tab={pane.tab}
     path={edit.path}
     text={edit.text}
+    encode={edit.encode}
     onclose={() => (edit = null)}
     onsaved={pane.refresh}
   />{/if}
@@ -510,9 +533,23 @@
     padding: 5px 6px;
     align-items: center;
   }
-  .path input {
+  .where {
+    position: relative;
+    flex: 1;
+    min-width: 0;
     margin: 0 4px;
-    padding: 4px 8px;
+  }
+  .where input {
+    padding: 4px 28px 4px 8px;
+    text-overflow: ellipsis;
+  }
+  .past-all {
+    position: absolute;
+    right: 2px;
+    top: 50%;
+    translate: 0 -50%;
+    padding: 4px 6px;
+    color: var(--dim);
   }
   .recent {
     position: absolute;
@@ -527,6 +564,11 @@
     border: 1px solid var(--line);
     border-radius: 8px;
     box-shadow: 0 8px 24px #0006;
+  }
+  .recent p {
+    margin: 0;
+    padding: 4px 8px 8px;
+    color: var(--dim);
   }
   .recent small {
     display: block;

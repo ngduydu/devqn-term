@@ -6,8 +6,12 @@
   import { t } from './i18n.svelte';
   import { colors, kindNames, ports, type Kind, type Node } from './types';
 
-  let { node, isNew, onclose, onsave }: { node: Node; isNew: boolean; onclose: () => void; onsave: (n: Node) => void } =
-    $props();
+  let {
+    node,
+    isNew,
+    onclose,
+    onsave
+  }: { node: Node; isNew: boolean; onclose: () => void; onsave: (n: Node, connect: boolean) => void } = $props();
   // svelte-ignore state_referenced_locally
   let n = $state({ ...$state.snapshot(node), Children: [] } as Node);
   let password = $state(''),
@@ -27,6 +31,14 @@
   if (!isNew) invoke<boolean>('has_password', { id: node.Id }).then(v => (saved = v));
   invoke<string[]>('list_serial').then(v => (serial = v));
 
+  // Show the options right away if any of them is in use
+  // svelte-ignore state_referenced_locally
+  const special =
+    !isNew &&
+    (['jump', 'startup', 'x11', 'log', 'noMonitor', 'auto', 'color', 'admin', 'mute', 'tls'] as const).some(
+      k => node.Opt[k]
+    );
+
   function quote(a: string) {
     return /\s/.test(a) ? `"${a}"` : a;
   }
@@ -35,8 +47,9 @@
     if (k === 'Serial' && !n.Opt.baud) n.Opt.baud = 115200;
     n.Kind = k;
   }
-  async function submit(e: Event) {
+  async function submit(e: SubmitEvent) {
     e.preventDefault();
+    const connect = (e.submitter as HTMLButtonElement | null)?.value === 'open';
     n.Host = n.Host.trim();
     n.User = n.User.trim();
     n.Port = Number(n.Port);
@@ -57,7 +70,7 @@
         `${x}\n\n${t('The session is saved. You will be asked for the password when connecting.')}`
       );
     }
-    onsave($state.snapshot(n) as Node);
+    onsave($state.snapshot(n) as Node, connect);
   }
   async function browse() {
     const f = await open({ title: t('Choose a private key'), multiple: false });
@@ -105,12 +118,18 @@
       </label>
     {/if}
     <label>{t('Name')}<input bind:value={n.Name} placeholder={t('Uses the host if empty')} /></label>
-    {#if remote && n.Kind !== 'Vnc' && n.Kind !== 'Telnet'}
+    {#if remote && n.Kind !== 'Telnet'}
       <label>
         {t('User name')}<input
           bind:value={n.User}
           spellcheck="false"
-          placeholder={n.Kind === 'Rdp' ? 'Administrator, DOMAIN\\user' : n.Kind === 'Ftp' ? 'anonymous' : 'root'}
+          placeholder={n.Kind === 'Rdp'
+            ? 'Administrator, DOMAIN\\user'
+            : n.Kind === 'Ftp'
+              ? 'anonymous'
+              : n.Kind === 'Vnc'
+                ? t('Optional')
+                : 'root'}
         />
       </label>
     {/if}
@@ -142,7 +161,7 @@
       </label>
     {/if}
 
-    <details open={!isNew && JSON.stringify(n.Opt).includes('true')}>
+    <details open={special}>
       <summary>{t('More options')}</summary>
       <div class="form">
         {#if remote}
@@ -212,7 +231,9 @@
     <label>{t('Note')}<input bind:value={n.Note} /></label>
     {#if error}<p class="bad" role="alert">{error}</p>{/if}
     <div class="actions">
-      <button type="button" onclick={onclose}>{t('Cancel')}</button><button class="main">{t('Save')}</button>
+      <button type="button" onclick={onclose}>{t('Cancel')}</button><button class={{ main: !isNew }}>
+        {t('Save')}
+      </button><button class={{ main: isNew }} value="open">{t('Save and connect')}</button>
     </div>
   </form>
 </Modal>

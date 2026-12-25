@@ -20,6 +20,10 @@ pub struct Telnet {
     sub: Vec<u8>,
     pub size: (u16, u16),
     naws: bool,
+    /// The server repeats what is typed. Otherwise this side has to show it.
+    pub echo: bool,
+    /// The server speaks Telnet, and is not just some other service on that port.
+    spoken: bool,
 }
 
 impl Telnet {
@@ -43,7 +47,10 @@ impl Telnet {
         let (mut out, mut reply) = (vec![], vec![]);
         for &b in input {
             match self.state {
-                0 if b == IAC => self.state = 1,
+                0 if b == IAC => {
+                    self.state = 1;
+                    self.spoken = true
+                }
                 0 => out.push(b),
                 1 => match b {
                     IAC => {
@@ -61,6 +68,9 @@ impl Telnet {
                     _ => self.state = 0,
                 },
                 2 => {
+                    if b == 1 && matches!(self.verb, 251 | 252) {
+                        self.echo = self.verb == 251
+                    }
                     // Accept BINARY, ECHO, SGA; offer BINARY, SGA, TTYPE, NAWS; refuse the rest.
                     match self.verb {
                         251 => reply.extend([IAC, if matches!(b, 0 | 1 | 3) { 253 } else { 254 }, b]),
@@ -122,12 +132,30 @@ pub async fn telnet(
                 flow.send(&out).await;
             }
             c = rx.recv() => match c {
-                Some(TermCmd::Data(d)) => { let mut v = Vec::with_capacity(d.len()); for b in d { v.push(b); if b == IAC { v.push(b) } if b == b'\r' { v.push(0) } } w.write_all(&v).await? }
+                Some(TermCmd::Data(d)) => { if !t.echo { flow.send(&shown(&d)).await } let mut v = Vec::with_capacity(d.len()); for b in d { v.push(b); if b == IAC { v.push(b) } if b == b'\r' { v.push(if t.spoken { 0 } else { b'\n' }) } } w.write_all(&v).await? }
                 Some(TermCmd::Resize(c, r)) => { let v = t.resize(c, r); if !v.is_empty() { w.write_all(&v).await? } }
                 _ => return Ok(()),
             }
         }
     }
+}
+
+/// What typed keys look like on a screen that the server does not echo to.
+fn shown(typed: &[u8]) -> Vec<u8> {
+    // Arrow keys and the like are commands, not text
+    if typed.first() == Some(&27) {
+        return vec![];
+    }
+    let mut v = vec![];
+    for &b in typed {
+        match b {
+            b'\r' => v.extend(b"\r\n"),
+            8 | 127 => v.extend(b"\x08 \x08"),
+            0..32 => {}
+            _ => v.push(b),
+        }
+    }
+    v
 }
 
 /// Turns "22,80,8000-8010" into a list of ports.
@@ -193,10 +221,24 @@ pub async fn wake(mac: &str) -> Result<()> {
     }
     let m: Vec<u8> = (0..6).map(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16)).collect::<Result<_, _>>()?;
     let packet = [vec![0xFF; 6], m.repeat(16)].concat();
-    let s = tokio::net::UdpSocket::bind("0.0.0.0:0").await?;
-    s.set_broadcast(true)?;
-    s.send_to(&packet, "255.255.255.255:9").await?;
-    Ok(())
+    // Without an address of its own, the packet would leave through one network card only
+    let mut from = crate::serve::addresses();
+    from.retain(|a| a.is_ipv4());
+    from.push(std::net::Ipv4Addr::UNSPECIFIED.into());
+    let mut sent = Err(anyhow::anyhow!(t!("This computer has no network.")));
+    for a in from {
+        let r: Result<()> = async {
+            let s = tokio::net::UdpSocket::bind((a, 0)).await?;
+            s.set_broadcast(true)?;
+            s.send_to(&packet, "255.255.255.255:9").await?;
+            Ok(())
+        }
+        .await;
+        if r.is_ok() || sent.is_err() {
+            sent = r
+        }
+    }
+    sent
 }
 
 #[test]
@@ -209,6 +251,17 @@ fn telnet_negotiates_and_unescapes() {
     assert_eq!(t.feed(&[255, 253, 39]).1, [255, 252, 39]);
     assert!(t.feed(&[255, 250, 24, 1, 255, 240]).1.windows(5).any(|w| w == b"xterm"));
     assert_eq!(t.resize(255, 1)[3..], [0, 255, 255, 0, 1, 255, 240]);
+}
+#[test]
+fn telnet_shows_keys_only_without_echo() {
+    let mut t = Telnet::default();
+    assert!(!t.echo);
+    t.feed(&[255, 251, 1]);
+    assert!(t.echo);
+    t.feed(&[255, 252, 1]);
+    assert!(!t.echo);
+    assert_eq!(shown(b"ab\x7f\r"), b"ab\x08 \x08\r\n");
+    assert!(shown(b"\x1b[A").is_empty());
 }
 #[test]
 fn port_lists() {

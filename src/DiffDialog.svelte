@@ -8,7 +8,7 @@
   import { EditorView } from '@codemirror/view';
   import { oneDark } from '@codemirror/theme-one-dark';
   import Modal from './Modal.svelte';
-  import { ui } from './app.svelte';
+  import { decode, ui } from './app.svelte';
   import { t } from './i18n.svelte';
 
   interface Side {
@@ -21,11 +21,9 @@
   let note = $state(t('Opening...')),
     dirtyA = $state(false),
     dirtyB = $state(false);
-  let crlfA = false,
-    crlfB = false;
+  let files: ReturnType<typeof decode>[] = [];
 
-  const read = async (s: Side) =>
-    new TextDecoder().decode(await invoke<ArrayBuffer>('fs_read', { tab: s.tab, path: s.path }));
+  const read = async (s: Side) => decode(await invoke<ArrayBuffer>('fs_read', { tab: s.tab, path: s.path }));
   async function save(left: boolean) {
     if (!view) return;
     const s = left ? a : b;
@@ -35,7 +33,7 @@
       await invoke('fs_write', {
         tab: s.tab,
         path: s.path,
-        content: (left ? crlfA : crlfB) ? text.replace(/\n/g, '\r\n') : text
+        content: files[left ? 0 : 1].encode(text)
       });
       if (left) dirtyA = false;
       else dirtyB = false;
@@ -62,13 +60,12 @@
     let gone = false;
     (async () => {
       try {
-        const [x, y] = await Promise.all([read(a), read(b)]);
+        files = await Promise.all([read(a), read(b)]);
         const name = b.path.split(/[\\/]/).pop() ?? '';
         const syntax = await LanguageDescription.matchFilename(languages, name)
           ?.load()
           .catch(() => null);
         if (gone) return;
-        [crlfA, crlfB] = [x.includes('\r\n'), y.includes('\r\n')];
         const setup = (mark: () => void) => [
           basicSetup,
           ...(syntax ? [syntax] : []),
@@ -79,8 +76,8 @@
         ];
         view = new MergeView({
           parent: el,
-          a: { doc: x, extensions: setup(() => (dirtyA = true)) },
-          b: { doc: y, extensions: setup(() => (dirtyB = true)) },
+          a: { doc: files[0].text, extensions: setup(() => (dirtyA = true)) },
+          b: { doc: files[1].text, extensions: setup(() => (dirtyB = true)) },
           revertControls: 'a-to-b',
           collapseUnchanged: { margin: 4, minSize: 8 }
         });

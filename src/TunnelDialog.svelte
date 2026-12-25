@@ -13,15 +13,17 @@
     id: crypto.randomUUID(),
     kind: 'L',
     bind: '',
-    port: 0,
+    port: null as unknown as number,
     host: '127.0.0.1',
-    hostPort: 0,
+    hostPort: null as unknown as number,
     auto: true
   });
   let draft = $state(empty());
+  /** The tunnel being changed, or an empty id for a new one. */
+  let changing = $state('');
   const list = $derived(tab.node.Opt.tunnels);
   const refresh = async () => {
-    running = await invoke<string[]>('tunnel_list', { tab: tab.id });
+    running = await invoke<string[]>('tunnel_list');
   };
   refresh();
 
@@ -37,7 +39,7 @@
   async function start(x: Tunnel) {
     error = '';
     try {
-      await invoke('tunnel_start', { tab: tab.id, tunnel: $state.snapshot(x) });
+      await invoke('tunnel_start', { tab: tab.id, tunnel: { ...$state.snapshot(x), hostPort: x.hostPort || 0 } });
     } catch (e) {
       error = String(e);
     }
@@ -45,10 +47,11 @@
     return !error;
   }
   async function stop(x: Tunnel) {
-    await invoke('tunnel_stop', { tab: tab.id, id: x.id });
+    await invoke('tunnel_stop', { id: x.id });
     await refresh();
   }
   async function remove(x: Tunnel) {
+    if (changing === x.id) leave();
     await stop(x);
     list.splice(
       list.findIndex(y => y.id === x.id),
@@ -59,12 +62,27 @@
   async function add(e: Event) {
     e.preventDefault();
     const ok = (p: number) => Number.isInteger(p) && p > 0 && p < 65536;
+    // The same port on this side is what people want most of the time
+    if (draft.kind !== 'D' && !draft.port) draft.port = draft.hostPort;
     if (!ok(draft.port) || (draft.kind !== 'D' && (!draft.host.trim() || !ok(draft.hostPort))))
       return void (error = t('The port must be a number from 1 to 65535.'));
+    const old = list.findIndex(x => x.id === changing);
+    if (old >= 0 && running.includes(changing)) await stop(list[old]);
     if (!(await start(draft))) return;
-    list.push($state.snapshot(draft) as Tunnel);
+    const x = { ...($state.snapshot(draft) as Tunnel), hostPort: draft.hostPort || 0 };
+    if (old >= 0) list[old] = x;
+    else list.push(x);
     if (tab.stored) save();
+    leave();
+  }
+  function change(x: Tunnel) {
+    draft = $state.snapshot(x) as Tunnel;
+    changing = x.id;
+    error = '';
+  }
+  function leave() {
     draft = empty();
+    changing = '';
   }
 </script>
 
@@ -79,9 +97,12 @@
       </label>
       <button onclick={() => (on ? stop(x) : start(x))}>{on ? t('Stop') : t('Start')}</button><button
         class="flat"
-        aria-label={t('Delete')}
-        onclick={() => remove(x)}
+        aria-label={t('Edit')}
+        title={t('Edit')}
+        onclick={() => change(x)}
       >
+        <Icon name="edit" />
+      </button><button class="flat" title={t('Delete')} aria-label={t('Delete')} onclick={() => remove(x)}>
         <Icon name="trash" />
       </button>
     </div>
@@ -101,6 +122,7 @@
         {draft.kind === 'R' ? t('Port on the server') : t('Port on this computer')}<input
           type="number"
           bind:value={draft.port}
+          placeholder={draft.kind !== 'D' && draft.hostPort ? String(draft.hostPort) : ''}
         />
       </label>
       {#if draft.kind !== 'D'}<label>
@@ -116,7 +138,10 @@
     </label>
     {#if error}<p class="bad" role="alert">{error}</p>{/if}
     <div class="actions">
-      <button type="button" onclick={onclose}>{t('Close')}</button><button class="main">{t('Add and start')}</button>
+      {#if changing}<button type="button" onclick={leave}>{t('Cancel')}</button>
+      {:else}<button type="button" onclick={onclose}>{t('Close')}</button>{/if}<button class="main">
+        {changing ? t('Save and start') : t('Add and start')}
+      </button>
     </div>
   </form>
 </Modal>

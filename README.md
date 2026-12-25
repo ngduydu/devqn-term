@@ -65,6 +65,7 @@ Only names, folders, hosts, ports, user names and key paths are read. **Saved pa
 | `F11` | Full screen |
 | `Ctrl`+right click | Terminal menu |
 | `F2` `F4` `F5` `F7` `Del` | Files: rename, edit, refresh, new folder, delete |
+| `↓` in the path box | Folders opened recently |
 
 While a remote desktop has the keyboard, keys go to the remote computer.
 
