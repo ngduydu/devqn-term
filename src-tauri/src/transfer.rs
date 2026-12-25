@@ -4,7 +4,7 @@ use crate::files::{Entry, Fs, Limiter, Progress, copy};
 use anyhow::{Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     future::Future,
     pin::Pin,
     sync::{
@@ -114,6 +114,8 @@ struct Inner {
     keep_time: bool,
     /// FTP connections do one thing at a time, so idle ones are kept for the next file.
     spare: HashMap<String, Vec<Fs>>,
+    /// FTP servers that allow one connection. Their transfers share it with the file panel, one at a time.
+    single: HashSet<String>,
     /// How many connections a server accepted before it refused one.
     cap: HashMap<String, usize>,
 }
@@ -170,6 +172,7 @@ impl Queue {
                 max: 3,
                 keep_time: true,
                 spare: HashMap::new(),
+                single: HashSet::new(),
                 cap: HashMap::new(),
             }),
             connect,
@@ -338,15 +341,30 @@ impl Queue {
         }
         match self.fs(tab).await? {
             Fs::Ftp(f) => {
-                let new = f.lock().await.another().await?;
-                Ok(Fs::Ftp(Arc::new(tokio::sync::Mutex::new(new))))
+                if self.inner.lock().unwrap().single.contains(tab) {
+                    return Ok(Fs::Ftp(f));
+                }
+                let new = f.lock().await.another().await;
+                match new {
+                    Ok(new) => Ok(Fs::Ftp(Arc::new(tokio::sync::Mutex::new(new)))),
+                    Err(e) => {
+                        let mut q = self.inner.lock().unwrap();
+                        if q.busy(tab) > 1 {
+                            return Err(e);
+                        }
+                        q.single.insert(tab.into());
+                        q.cap.insert(tab.into(), 1);
+                        Ok(Fs::Ftp(f))
+                    }
+                }
             }
             f => Ok(f),
         }
     }
     fn give_back(&self, tab: &str, f: Fs) {
-        if matches!(f, Fs::Ftp(_)) {
-            self.inner.lock().unwrap().spare.entry(tab.into()).or_default().push(f)
+        let mut q = self.inner.lock().unwrap();
+        if matches!(f, Fs::Ftp(_)) && !q.single.contains(tab) {
+            q.spare.entry(tab.into()).or_default().push(f)
         }
     }
 
@@ -373,6 +391,11 @@ impl Queue {
                     return Err(e);
                 }
             };
+            if let (Fs::Ftp(a), Fs::Ftp(b)) = (&a, &b)
+                && Arc::ptr_eq(a, b)
+            {
+                bail!(t!("This server allows only one connection, so files cannot be copied within it."))
+            }
             let report = |n| done.store(n, Ordering::Relaxed);
             let p = Progress { report: &report, stop: stop.clone(), limit: Some(&self.limit) };
             started = true;
@@ -546,6 +569,7 @@ impl Queue {
         {
             let mut q = self.inner.lock().unwrap();
             q.spare.remove(tab);
+            q.single.remove(tab);
             q.cap.remove(tab);
             let ids: Vec<u64> = q
                 .items
@@ -562,6 +586,7 @@ impl Queue {
         let ids: Vec<u64> = {
             let mut q = self.inner.lock().unwrap();
             q.spare.remove(tab);
+            q.single.remove(tab);
             q.cap.remove(tab);
             q.items.values().filter(|i| i.from == tab || i.to == tab).map(|i| i.id).collect()
         };

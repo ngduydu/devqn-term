@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.1
+
+- FTP works with servers behind NAT, servers that require TLS, implicit TLS on port 990, active mode only, and servers that want data connections to resume the TLS session
+- FTP finds a working way to transfer when it connects, shows the answer of the server, and no longer calls every refusal a wrong password
+- A refused FTP password is asked again instead of failing with the saved one forever
+- FTP transfers work with servers that allow a single connection; idle connections that a router dropped are noticed quickly
+
 ## 1.2.0
 
 - Windows: new container for the RDP control, which must now have its own window inside the tab

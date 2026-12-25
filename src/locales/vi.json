@@ -153,7 +153,6 @@
   "Exit full screen": "Thoát toàn màn hình",
   "Export failed": "Không xuất được",
   "Export sessions": "Xuất danh sách phiên",
-  "FTP sign-in refused: wrong user name or password.": "Đăng nhập FTP bị từ chối: sai user hoặc mật khẩu.",
   "Failed": "Lỗi",
   "File manager": "Quản lý file",
   "File servers": "Server file",
@@ -547,5 +546,11 @@
   "{0} was saved to the server.": "Đã lưu {0} lên server.",
   "{0} were already in your list.": "{0} phiên đã có sẵn trong danh sách.",
   "{0} were skipped because their type is not supported.": "Bỏ qua {0} phiên vì loại này chưa được hỗ trợ.",
-  "Cannot open {0}": "Không mở được {0}"
+  "Cannot open {0}": "Không mở được {0}",
+  "FTP sign-in refused by the server: {0}": "Server FTP từ chối đăng nhập: {0}",
+  "no greeting": "server không chào",
+  "This port belongs to an SSH server, not FTP. Change the type of the session to SFTP.": "Cổng này là của server SSH, không phải FTP. Hãy đổi loại phiên sang SFTP.",
+  "The server did not send the list of files: {0}": "Server không gửi được danh sách file: {0}",
+  "no answer": "không trả lời",
+  "This server allows only one connection, so files cannot be copied within it.": "Server này chỉ cho một kết nối, nên không chép file ngay trong nó được."
 }

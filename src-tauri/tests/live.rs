@@ -341,6 +341,12 @@ async fn round_trip(server: &files::Fs, src: &Path, remote: &str, back: &Path) {
         ("s", "s", files::join(remote, &name), &copy),
         ("s", "", files::join(&copy, &name), back.to_str().unwrap()),
     ] {
+        // DQT_ONE: the server allows one connection, so it cannot copy to itself
+        let one = std::env::var("DQT_ONE").is_ok();
+        if one && from == to {
+            continue;
+        }
+        let path = if one && to.is_empty() { files::join(remote, &name) } else { path };
         let t = std::time::Instant::now();
         q.configure(3, 12_000_000, true);
         q.add(from, to, vec![Pick { path, name: name.clone(), dir: true, to: None }], dir, Rule::Ask).await.unwrap();
@@ -382,10 +388,13 @@ async fn ftp_round_trip() {
             .to_string()
             .contains("refused")
     );
+    // Servers that allow one connection need a moment to forget the refused one
+    tokio::time::sleep(Duration::from_secs(3)).await;
     let f = files::Fs::Ftp(Arc::new(tokio::sync::Mutex::new(
         Ftp::open(l.clone(), trust, asker(None, true, n.clone())).await.unwrap(),
     )));
-    assert_eq!(n.load(Ordering::SeqCst), l.tls as usize);
+    // DQT_AUTO: the server insists on TLS and the app has to find out by itself
+    assert_eq!(n.load(Ordering::SeqCst), (l.tls || std::env::var("DQT_AUTO").is_ok()) as usize);
     let home = f.real(".").await.unwrap();
     let src = d.path().join("gốc");
     std::fs::create_dir_all(src.join("sub")).unwrap();

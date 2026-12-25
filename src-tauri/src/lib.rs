@@ -339,20 +339,30 @@ async fn open_terminal(
             Kind::Ftp => {
                 let a = asker(&app, &tab);
                 let anon = node.user.eq_ignore_ascii_case("anonymous");
-                let p = if anon {
-                    "guest".into()
-                } else {
-                    password(&app, &a, &node, &t!("Enter the FTP password"), stored, false).await?
+                let (mut tries, mut title) = (0, t!("Enter the FTP password"));
+                let conn = loop {
+                    let password = if anon {
+                        "guest".into()
+                    } else {
+                        password(&app, &a, &node, &title, stored, tries > 0).await?
+                    };
+                    let l = ftp::Login {
+                        host: node.host.clone(),
+                        port: node.port,
+                        user: node.user.clone(),
+                        password,
+                        tls: node.opt.tls,
+                    };
+                    tries += 1;
+                    match ftp::Ftp::open(l, c.trust.clone(), a.clone()).await {
+                        // 530 is the refusal; a full server (421) is not a reason to ask for the password again
+                        Err(e) if e.is::<ftp::Refused>() && !anon && tries < 4 && !e.to_string().contains("421") => {
+                            title = e.to_string()
+                        }
+                        r => break r?,
+                    }
                 };
-                let l = ftp::Login {
-                    host: node.host.clone(),
-                    port: node.port,
-                    user: node.user.clone(),
-                    password: p,
-                    tls: node.opt.tls,
-                };
-                *fs.lock().await =
-                    Some(Fs::Ftp(Arc::new(tokio::sync::Mutex::new(ftp::Ftp::open(l, c.trust.clone(), a).await?))));
+                *fs.lock().await = Some(Fs::Ftp(Arc::new(tokio::sync::Mutex::new(conn))));
                 None
             }
             _ => None,
