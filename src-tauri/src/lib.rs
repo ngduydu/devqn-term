@@ -1231,6 +1231,11 @@ async fn fs_chmod(c: State<'_, Core>, tab: String, picks: Vec<Pick>, mode: u32, 
 fn open_local(path: String) -> R<()> {
     tauri_plugin_opener::open_path(path, None::<&str>).map_err(text)
 }
+/// Opens a file of this computer in the editor chosen in Settings.
+#[tauri::command(async)]
+fn edit_local(path: String, editor: String) -> R<()> {
+    edit::start(&editor, std::path::Path::new(&path)).map_err(text)
+}
 #[tauri::command(async)]
 fn reveal_local(path: String) -> R<()> {
     tauri_plugin_opener::reveal_item_in_dir(path).map_err(text)
@@ -1421,6 +1426,7 @@ pub fn run() {
             fs_chmod,
             cancel_job,
             open_local,
+            edit_local,
             reveal_local,
             edit_outside,
             transfer_add,

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.1
+
+- F4 on a file of this computer opens the editor chosen in Settings too, as on a server
+
 ## 1.7.0
 
 - The path box remembers the last 20 folders of this computer and of each server. Clear it to pick one, type to search

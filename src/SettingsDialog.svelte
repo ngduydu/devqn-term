@@ -129,7 +129,7 @@
       </label>
     </div>
     <label>
-      {t('Editor for server files')}<input
+      {t('Editor for files (F4)')}<input
         bind:value={settings.editor}
         placeholder={t('Default program of the system')}
         spellcheck="false"

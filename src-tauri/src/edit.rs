@@ -37,7 +37,7 @@ pub async fn open(app: AppHandle, dir: PathBuf, tab: String, fs: Fs, path: Strin
     if editor.is_empty() {
         tauri_plugin_opener::open_path(&file, None::<&str>)?
     } else {
-        std::process::Command::new(&editor).arg(&file).spawn().with_context(|| t!("Cannot start {0}", editor))?;
+        start(&editor, &file)?;
     }
     tokio::spawn(async move {
         // Watch until the app quits: the editor may stay open longer than the connection
@@ -66,6 +66,12 @@ pub async fn open(app: AppHandle, dir: PathBuf, tab: String, fs: Fs, path: Strin
             let _ = app.emit("edited", Edited { tab: tab.clone(), name: name.clone(), error });
         }
     });
+    Ok(())
+}
+
+/// Opens a file of this computer in the chosen editor.
+pub fn start(editor: &str, file: &Path) -> Result<()> {
+    std::process::Command::new(editor).arg(file).spawn().with_context(|| t!("Cannot start {0}", editor))?;
     Ok(())
 }
 

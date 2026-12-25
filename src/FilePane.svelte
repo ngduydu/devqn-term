@@ -87,17 +87,17 @@
     pane.run(t('Opening...'), () =>
       pane.tab
         ? invoke('edit_outside', { tab: pane.tab, path: x.path, editor: settings.editor })
-        : invoke('open_local', { path: x.path })
+        : invoke('edit_local', { path: x.path, editor: settings.editor })
     );
-  /** F4 on a server file follows the editor chosen in Settings. */
-  const f4Outside = $derived(!!pane.tab && !!settings.editor);
+  /** F4 follows the editor chosen in Settings, on both sides. */
+  const f4Outside = $derived(!!settings.editor);
   async function openLocal(x: Entry) {
     if (
       /\.(exe|com|bat|cmd|scr|msi|lnk|js|vbs|ps1|reg|jar|hta)$/i.test(x.name) &&
       !(await ui.confirm(t('Run this program?'), x.path, t('Run')))
     )
       return;
-    await editOutside(x);
+    await pane.run(t('Opening...'), () => invoke('open_local', { path: x.path }));
   }
 
   // ---- Selection ----
@@ -458,10 +458,10 @@
         <button onclick={() => editHere(one)}>
           {t('View or edit')}{#if !f4Outside}<kbd>F4</kbd>{/if}
         </button>
-        {#if pane.tab}<button onclick={() => editOutside(one)}>
+        {#if pane.tab || settings.editor}<button onclick={() => editOutside(one)}>
             {t('Edit in another program')}{#if f4Outside}<kbd>F4</kbd>{/if}
-          </button>
-        {:else}<button onclick={() => openLocal(one)}>{t('Open with its program')}</button>{/if}
+          </button>{/if}
+        {#if !pane.tab}<button onclick={() => openLocal(one)}>{t('Open with its program')}</button>{/if}
       {/if}
       <hr />
       <button onclick={() => pane.rename()} disabled={!one}>{t('Rename')}<kbd>F2</kbd></button>
