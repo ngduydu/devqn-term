@@ -187,24 +187,12 @@
           </label>{/if}
         {#if n.Kind === 'Rdp'}
           <label class="check">
-            <input type="checkbox" bind:checked={n.Opt.drives} />
-            {t('Share the drives of this computer')}
-          </label>
-          <label class="check"><input type="checkbox" bind:checked={n.Opt.printers} /> {t('Share printers')}</label>
-          <label class="check">
             <input type="checkbox" bind:checked={n.Opt.admin} />
             {t('Administrative session')}
           </label>
           <label class="check">
             <input type="checkbox" bind:checked={n.Opt.mute} />
             {t('Do not play remote sound')}
-          </label>
-          <label class="check">
-            <input
-              type="checkbox"
-              bind:checked={() => n.Opt.engine === 'windows', v => (n.Opt.engine = v ? 'windows' : '')}
-            />
-            {t('Use the Remote Desktop control of Windows (needed for drives and printers)')}
           </label>
         {/if}
         <div class="colors" role="radiogroup" aria-label={t('Color')}>

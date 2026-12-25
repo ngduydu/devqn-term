@@ -20,9 +20,6 @@ export interface Options {
   auto: boolean;
   color: string;
   tunnels: Tunnel[];
-  engine: string;
-  drives: boolean;
-  printers: boolean;
   admin: boolean;
   mute: boolean;
   tls: boolean;

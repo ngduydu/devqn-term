@@ -127,6 +127,13 @@ impl Sequence for ConnectionActivationSequence {
         &self.state
     }
 
+    fn defers(&self, input: &[u8]) -> bool {
+        // Encrypted by standard RDP security, the PDU could not be read again later
+        self.rdp_security.is_none()
+            && ironrdp_pdu::mcs::decode_send_data_indication(input)
+                .is_ok_and(|ctx| ctx.channel_id != self.io_channel_id)
+    }
+
     fn step(
         &mut self,
         input: &[u8],

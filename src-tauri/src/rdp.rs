@@ -1,6 +1,7 @@
 //! RDP in pure Rust (IronRDP): decodes the screen and sends each changed area to the interface.
 use crate::{
     ask::{AskFn, AskKind},
+    picture::Picture,
     trust::{Trust, TrustStore},
 };
 use anyhow::Result;
@@ -16,7 +17,7 @@ use std::{
     io::Write,
     path::PathBuf,
     sync::{Arc, Mutex, OnceLock},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::sync::Semaphore;
 
@@ -55,13 +56,11 @@ pub fn log(line: impl std::fmt::Display) {
 #[derive(Debug)]
 pub enum Event {
     Connected,
-    /// Windows control: signed in, so the desktop should be visible now. Built-in engine: there is a picture.
+    /// There is a picture.
     Ready,
     Cursor(&'static str),
     /// The server's own mouse pointer: width, height, hot spot (u16 LE), then RGBA pixels.
     Pointer(Vec<u8>),
-    /// The user asked to enter or leave full screen with the keyboard (Windows control only).
-    FullScreen,
     Closed(String),
 }
 
@@ -92,7 +91,13 @@ pub enum Input {
 }
 
 /// How many frames may be in flight before the interface has drawn them.
-const FRAMES: usize = 4;
+const FRAMES: usize = 2;
+/// A frame is shown once the server paused this long, because one frame arrives in many pieces...
+const PAUSE: Duration = Duration::from_millis(4);
+/// ...but never later than this, so that moving pictures keep moving.
+const LIMIT: Duration = Duration::from_millis(30);
+/// After a new size the server paints everything again, which takes longer.
+const REPAINT: (Duration, Duration) = (Duration::from_millis(60), Duration::from_millis(400));
 
 #[derive(Clone)]
 pub struct Session {
@@ -185,18 +190,6 @@ pub fn verify(trust: &TrustStore, ask: &AskFn, who: &str, cert: &[u8], why: &str
     r.is_some() && trust.trust(who, &print).is_ok()
 }
 
-/// A frame: x, y, width, height, screen width, screen height (u16 LE), then RGBA pixels.
-fn pack(px: Vec<u32>, r: [u16; 6]) -> Vec<u8> {
-    let mut v = Vec::with_capacity(12 + px.len() * 4);
-    for n in r {
-        v.extend(n.to_le_bytes())
-    }
-    for p in px {
-        v.extend(((p << 8) | 0xFF).to_be_bytes())
-    }
-    v
-}
-
 type Frames = Arc<dyn Fn(Vec<u8>) + Send + Sync>;
 type Events = Arc<dyn Fn(Event) + Send + Sync>;
 /// Attaches the system clipboard; on Windows and macOS this must happen on the main thread.
@@ -231,6 +224,10 @@ pub fn start(
         .with_administrative_session(o.admin)
         // Reactivation after a new size cannot read compressed messages; pictures are compressed on their own anyway
         .with_compression(false)
+        // The modern graphics channel, which marks whole frames. Without H.264 all decoders are the same on every system
+        // and text stays sharp
+        .with_graphics_pipeline(true)
+        .with_h264_decoder(None)
         .with_sound(!o.mute)
         .with_pointer_software_rendering(false)
         .with_tls(true)
@@ -272,29 +269,81 @@ pub fn start(
         rt.block_on(async move {
             let mut why = t!("The session has ended.");
             let mut seen = false;
-            while let Some(e) = rx.recv().await {
-                match e {
-                    RdpOutputEvent::Connected => {
-                        log("built-in engine: connected");
-                        events(Event::Connected)
+            let mut picture = Picture::default();
+            // When the first and the last change came that are not shown yet, and how long to collect
+            let (mut first, mut last, mut wait) = (Instant::now(), Instant::now(), (PAUSE, LIMIT));
+            let mut shown = Instant::now();
+            let mut stats = Stats::default();
+            loop {
+                let waiting = picture.changed() > 0;
+                let mut turn = None;
+                if waiting && first.elapsed() >= wait.1 {
+                    turn = credit.try_acquire().ok()
+                }
+                let mut e = None;
+                if turn.is_none() {
+                    tokio::select! {
+                        // Finish what already arrived before showing it. While the interface is busy, changes add up
+                        biased;
+                        got = rx.recv() => e = got,
+                        got = async {
+                            tokio::time::sleep_until((last + wait.0).min(first + wait.1).into()).await;
+                            credit.acquire().await
+                        }, if waiting => match got {
+                            Ok(p) => turn = Some(p),
+                            Err(_) => break,
+                        }
                     }
-                    RdpOutputEvent::LoginComplete => log("built-in engine: signed in"),
+                }
+                if let Some(p) = turn {
+                    p.forget();
+                    let f = picture.take();
+                    stats.frame(f.len(), first.elapsed());
+                    frames(f);
+                    (shown, wait) = (Instant::now(), (PAUSE, LIMIT));
+                    continue;
+                }
+                let Some(e) = e else { break };
+                let area = match e {
                     RdpOutputEvent::DesktopUpdate(u) => {
                         let (px, w, h, r) = u.into_parts();
+                        Ok((px, r.left, r.top, r.right - r.left + 1, w, h))
+                    }
+                    RdpOutputEvent::Image { buffer, width, height } => Ok((buffer, 0, 0, width.get(), width, height)),
+                    other => Err(other),
+                };
+                let e = match area {
+                    Err(e) => e,
+                    Ok((px, x, y, w, fw, fh)) => {
                         if !seen && px.iter().any(|p| p & 0xFF_FFFF != 0) {
                             seen = true;
-                            log("built-in engine: shows Picture");
+                            log("rdp: picture");
                             events(Event::Ready)
                         }
-                        let Ok(p) = credit.acquire().await else { break };
-                        p.forget();
-                        frames(pack(px, [r.left, r.top, r.right - r.left + 1, r.bottom - r.top + 1, w.get(), h.get()]));
+                        let (fw, fh) = (fw.get() as usize, fh.get() as usize);
+                        let before = picture.changed();
+                        let new = picture.paint(&px, x as usize, y as usize, w as usize, (fw, fh));
+                        stats.update(px.len());
+                        if before == 0 && picture.changed() > 0 {
+                            first = Instant::now()
+                        }
+                        last = Instant::now();
+                        if new {
+                            first = last;
+                            wait = REPAINT
+                        } else if wait == (PAUSE, LIMIT) && picture.changed() <= 4 && shown.elapsed() > LIMIT {
+                            // Typing and the like: show it at once
+                            first = last.checked_sub(LIMIT).unwrap_or(last)
+                        }
+                        continue;
                     }
-                    RdpOutputEvent::Image { buffer, width, height } => {
-                        let Ok(p) = credit.acquire().await else { break };
-                        p.forget();
-                        frames(pack(buffer, [0, 0, width.get(), height.get(), width.get(), height.get()]));
+                };
+                match e {
+                    RdpOutputEvent::Connected => {
+                        log("rdp: connected");
+                        events(Event::Connected)
                     }
+                    RdpOutputEvent::LoginComplete => log("rdp: signed in"),
                     RdpOutputEvent::PointerBitmap(p) => {
                         let head = [p.width, p.height, p.hotspot_x, p.hotspot_y];
                         let mut v: Vec<u8> = head.iter().flat_map(|n| n.to_le_bytes()).collect();
@@ -306,14 +355,14 @@ pub fn start(
                     RdpOutputEvent::ConnectionFailure(e) => {
                         why = explain(&e);
                         // The text may name the server
-                        log(format!("built-in engine: failed: {}", why.replace(&host, "server").replace('\n', " ")));
+                        log(format!("rdp: failed: {}", why.replace(&host, "server").replace('\n', " ")));
                         break;
                     }
                     RdpOutputEvent::Terminated(r) => {
                         why = match r {
                             Ok(r) => t!("The session has ended: {0}", r.description()),
                             Err(e) => {
-                                log(format!("built-in engine: lost: {}", chain(&e).replace(&host, "server")));
+                                log(format!("rdp: lost: {}", chain(&e).replace(&host, "server")));
                                 t!("Connection lost: {0}", chain(&e))
                             }
                         };
@@ -322,10 +371,50 @@ pub fn start(
                     _ => {}
                 }
             }
+            stats.report();
             events(Event::Closed(why));
         });
     })?;
     Ok(s)
+}
+
+/// How well pictures flow, for the log.
+#[derive(Default)]
+struct Stats {
+    since: Option<Instant>,
+    updates: usize,
+    pixels: usize,
+    frames: usize,
+    bytes: usize,
+    slowest: Duration,
+}
+impl Stats {
+    fn update(&mut self, pixels: usize) {
+        if self.since.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(20) {
+            self.report();
+            self.since = Some(Instant::now())
+        }
+        self.updates += 1;
+        self.pixels += pixels
+    }
+    fn frame(&mut self, bytes: usize, wait: Duration) {
+        self.frames += 1;
+        self.bytes += bytes;
+        self.slowest = self.slowest.max(wait)
+    }
+    fn report(&mut self) {
+        let Some(t) = self.since.take() else { return };
+        log(format!(
+            "rdp: {} s, {} updates with {} MB, shown as {} frames with {} MB, slowest {} ms",
+            t.elapsed().as_secs(),
+            self.updates,
+            self.pixels * 4 / 1_000_000,
+            self.frames,
+            self.bytes / 1_000_000,
+            self.slowest.as_millis()
+        ));
+        *self = Self::default()
+    }
 }
 
 /// The error with everything below it, without the source file paths that the library adds.
@@ -362,7 +451,6 @@ fn explain(e: &(dyn std::error::Error + 'static)) -> String {
 }
 
 #[test]
-fn packs_pixels_as_rgba() {
-    assert_eq!(pack(vec![0x00112233], [1, 2, 1, 1, 9, 9])[12..], [0x11, 0x22, 0x33, 0xFF]);
+fn sizes_are_even() {
     assert_eq!(size(1367), 1366);
 }

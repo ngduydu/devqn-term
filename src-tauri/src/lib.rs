@@ -1,16 +1,13 @@
 #[macro_use]
 pub mod i18n;
 pub mod ask;
-#[cfg(windows)]
-pub mod axhost;
 pub mod edit;
 pub mod files;
 pub mod ftp;
 pub mod import;
 pub mod net;
+pub mod picture;
 pub mod rdp;
-#[cfg(windows)]
-pub mod rdpwin;
 pub mod serve;
 pub mod ssh;
 pub mod store;
@@ -77,7 +74,7 @@ struct Core {
     trust: Arc<TrustStore>,
     terminals: Mutex<HashMap<String, Terminal>>,
     screens: Mutex<HashMap<String, rdp::Session>>,
-    /// RDP passwords of open tabs, so that changing the engine does not ask again.
+    /// RDP passwords of open tabs, so that connecting again does not ask.
     typed: Mutex<HashMap<String, String>>,
     /// Cancels tabs that are still connecting.
     opening: Mutex<HashMap<String, CancellationToken>>,
@@ -569,11 +566,7 @@ fn close_tab(app: AppHandle, a: State<Asks>, c: State<Core>, tab: String, keep: 
     }
     #[cfg(any(windows, target_os = "macos"))]
     {
-        let _ = app.run_on_main_thread(move || {
-            #[cfg(windows)]
-            rdpwin::close(&tab);
-            clip::drop_tab(&tab)
-        });
+        let _ = app.run_on_main_thread(move || clip::drop_tab(&tab));
     }
 }
 
@@ -642,22 +635,12 @@ struct Screen {
 }
 
 #[derive(Clone, Copy, Deserialize)]
-#[cfg_attr(not(windows), allow(dead_code))]
 struct Area {
-    x: i32,
-    y: i32,
     width: i32,
     height: i32,
     scale: u32,
 }
-#[cfg(windows)]
-impl From<Area> for rdpwin::Rect {
-    fn from(a: Area) -> Self {
-        Self { x: a.x, y: a.y, width: a.width, height: a.height, scale: a.scale }
-    }
-}
-
-/// Opens RDP. Returns "native" when the Windows control is used, "rust" when the app draws the screen itself.
+/// Opens RDP. The app draws the screen itself.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 async fn open_rdp(
@@ -669,9 +652,8 @@ async fn open_rdp(
     stored: bool,
     retry: bool,
     area: Area,
-    engine: String,
     out: Channel<InvokeResponseBody>,
-) -> R<&'static str> {
+) -> R<()> {
     let stop = begin(&c, &tab);
     let ask_fn = asker(&app, &tab);
     let work = async {
@@ -705,21 +687,13 @@ async fn open_rdp(
         rdp::Event::Pointer(p) => {
             let _ = a.emit("pointer", (t.clone(), base64::prelude::BASE64_STANDARD.encode(p)));
         }
-        rdp::Event::FullScreen => {
-            let _ = a.emit("screen", Screen { tab: t.clone(), event: "fullscreen" });
-        }
         rdp::Event::Closed(why) => {
             // A session that was replaced must not clean up after its successor
             #[cfg(any(windows, target_os = "macos"))]
             if !stop.is_cancelled() {
-                // Do not destroy the control inside its own event
                 let (a, t) = (a.clone(), t.clone());
                 std::thread::spawn(move || {
-                    let _ = a.run_on_main_thread(move || {
-                        clip::drop_tab(&t);
-                        #[cfg(windows)]
-                        rdpwin::close(&t);
-                    });
+                    let _ = a.run_on_main_thread(move || clip::drop_tab(&t));
                 });
             }
             // An old session must stay silent once its tab was reopened or closed
@@ -731,41 +705,15 @@ async fn open_rdp(
             }
         }
     });
-    #[cfg(windows)]
-    if (engine == "windows" || engine == "hardware") && rdpwin::available() {
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let (a, t, events) = (app.clone(), tab.clone(), events.clone());
-        let o = rdpwin::Options {
-            host: host.clone(),
-            port,
-            user: node.user.clone(),
-            password: password.clone(),
-            opt: node.opt.clone(),
-            hardware: engine == "hardware",
-        };
-        app.run_on_main_thread(move || {
-            rdpwin::close(&t);
-            clip::drop_tab(&t);
-            let _ = tx.send(rdpwin::open(&a, &t, o, area.into(), move |e| events(e)));
-        })
-        .map_err(text)?;
-        // If Windows cannot embed its control, go on with the built-in engine
-        if rx.await.map_err(text)?.is_ok() {
-            return Ok("native");
-        }
-    } else {
+    #[cfg(any(windows, target_os = "macos"))]
+    {
         let t = tab.clone();
-        let _ = app.run_on_main_thread(move || {
-            rdpwin::close(&t);
-            clip::drop_tab(&t)
-        });
+        let _ = app.run_on_main_thread(move || clip::drop_tab(&t));
     }
-    #[cfg(not(windows))]
-    let _ = engine;
     if let Some(old) = c.screens.lock().unwrap().remove(&tab) {
         old.close()
     }
-    rdp::log("built-in engine: connecting");
+    rdp::log("rdp: connecting");
     let o = rdp::Options {
         host,
         port,
@@ -783,64 +731,8 @@ async fn open_rdp(
         .map_err(text)?
         .map_err(text)?;
     c.screens.lock().unwrap().insert(tab, s);
-    Ok("rust")
+    Ok(())
 }
-/// Moves the Windows RDP window over its empty area in the interface.
-#[tauri::command]
-fn rdp_place(app: AppHandle, tab: String, area: Area, show: bool, resize: bool) {
-    #[cfg(windows)]
-    {
-        let _ = app.run_on_main_thread(move || rdpwin::place(&tab, area.into(), show, resize));
-    }
-    #[cfg(not(windows))]
-    let _ = (app, tab, area, show, resize);
-}
-/// What the Windows RDP control shows right now: "picture", "black", "outside" or "unknown".
-#[tauri::command]
-async fn rdp_check(app: AppHandle, tab: String) -> R<&'static str> {
-    #[cfg(windows)]
-    {
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        app.run_on_main_thread(move || {
-            let _ = tx.send(rdpwin::spot(&tab));
-        })
-        .map_err(text)?;
-        let area = match rx.await.map_err(text)? {
-            Ok(r) => r,
-            Err(why) => return Ok(why),
-        };
-        let lit = tokio::task::spawn_blocking(move || axhost::capture(area)).await.map_err(text)?;
-        rdp::log(format!("native: shows {}", lit.map_or("?".into(), |n| format!("{n}% picture"))));
-        Ok(match lit {
-            Some(0) => "black",
-            Some(_) => "picture",
-            None => "unknown",
-        })
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (app, tab);
-        Ok("unknown")
-    }
-}
-#[tauri::command]
-fn rdp_focus(app: AppHandle, tab: String) {
-    #[cfg(windows)]
-    {
-        let _ = app.run_on_main_thread(move || rdpwin::focus(&tab));
-    }
-    #[cfg(not(windows))]
-    let _ = (app, tab);
-}
-/// Opens the Windows Remote Desktop app. The password never goes on the command line; mstsc asks for it.
-#[tauri::command]
-fn open_mstsc(host: String, port: u16) -> R<()> {
-    if !cfg!(windows) {
-        return Err(t!("Only available on Windows."));
-    }
-    std::process::Command::new("mstsc.exe").arg(format!("/v:{host}:{port}")).spawn().map(|_| ()).map_err(text)
-}
-
 // ---- VNC: the interface speaks RFB, this side only relays bytes ----
 #[tauri::command]
 async fn open_vnc(
@@ -1323,10 +1215,6 @@ pub fn run() {
             run_command,
             ssh_stats,
             ssh_cwd,
-            rdp_place,
-            rdp_check,
-            rdp_focus,
-            open_mstsc,
             open_vnc,
             vnc_send,
             vnc_password,

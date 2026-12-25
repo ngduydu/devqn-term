@@ -15,173 +15,90 @@
     why = $state(''),
     full = $state(false),
     mounted = $state(false);
-  /** native: the Windows control sits on top of `box`. rust: frames are drawn on the canvas. */
-  let engine = $state<'native' | 'rust' | ''>('');
   let failed = false,
+    questioned = false,
     asked = '';
-  /** Signed in: only now may the size change, and only now should there be a picture. */
-  let ready = false,
-    watch = 0;
-  const windows = navigator.userAgent.includes('Windows');
 
   function area() {
     const r = box.getBoundingClientRect(),
       d = devicePixelRatio;
     return {
-      x: Math.round(r.x * d),
-      y: Math.round(r.y * d),
       width: Math.round(r.width * d),
       height: Math.round(r.height * d),
       scale: Math.round(d * 100)
     };
   }
 
-  // Only a new size or scale is worth asking the server for, not a new place
   const shape = (a: ReturnType<typeof area>) => `${a.width}x${a.height}@${a.scale}`;
 
-  async function connect(use = order()[0]) {
+  /** Draws one whole frame: width, height, number of areas, 0, the areas, then their pixels. */
+  function draw(b: ArrayBuffer) {
+    const [w, h, n] = new Uint16Array(b, 0, 4),
+      areas = new Uint16Array(b, 8, n * 4),
+      g = cv.getContext('2d', { alpha: false })!;
+    if (cv.width !== w || cv.height !== h) {
+      cv.width = w;
+      cv.height = h;
+    }
+    let at = 8 + n * 8;
+    for (let i = 0; i < areas.length; i += 4) {
+      const [x, y, aw, ah] = areas.subarray(i, i + 4);
+      g.putImageData(new ImageData(new Uint8ClampedArray(b, at, aw * ah * 4), aw, ah), x, y);
+      at += aw * ah * 4;
+    }
+  }
+  async function connect() {
     tab.state = 'connecting';
     why = '';
-    engine = '';
-    placed = '';
-    ready = false;
-    using = use;
-    trial++;
-    clearTimeout(watch);
+    questioned = false;
     const node = await withUser(tab.node, tab.id, 'Administrator');
     if (!node) return stop(t('Cancelled.'));
     const out = new Channel<ArrayBuffer>(b => {
-      const [x, y, w, h, fw, fh] = new Uint16Array(b, 0, 6);
-      if (cv.width !== fw || cv.height !== fh) {
-        cv.width = fw;
-        cv.height = fh;
-      }
-      cv.getContext('2d', { alpha: false })!.putImageData(new ImageData(new Uint8ClampedArray(b, 12), w, h), x, y);
+      draw(b);
       requestAnimationFrame(() => invoke('rdp_ack', { tab: tab.id }));
     });
     const a = area();
     asked = shape(a);
     try {
-      engine = await invoke('open_rdp', {
+      await invoke('open_rdp', {
         tab: tab.id,
         node,
         via: chain(tab.node),
         stored: tab.stored,
         retry: failed,
         area: a,
-        engine: use,
         out
       });
     } catch (e) {
       stop(String(e));
     }
   }
-  // ---- Engines ----
-  // The built-in engine comes first. If it cannot connect or shows nothing, the control of Windows is tried without and
-  // then with the graphics card. What worked is remembered for the session.
-  const windowsFirst = () => tab.node.Opt.engine === 'windows';
-  const order = () => (windowsFirst() ? ['windows', 'hardware', 'rust'] : ['rust', 'windows', 'hardware']);
-  let using = '',
-    questioned = false,
-    trial = 0,
-    fallback = false;
-  /** Goes on with the next engine. False if there is none left. */
-  function another(): boolean {
-    const next = windows ? order()[order().indexOf(using) + 1] : undefined;
-    if (!next) return false;
-    toast(t('Remote Desktop showed no picture. Trying another way...'));
-    fallback = true;
-    connect(next);
-    return true;
-  }
-  function works() {
-    questioned = false;
-    clearTimeout(watch);
-    if (fallback) remember(using === 'rust' ? '' : 'windows');
-    fallback = false;
-  }
-  /** The user picks the other engine by hand. */
-  async function change() {
-    remember(engine === 'native' || windowsFirst() ? '' : 'windows');
-    if (full) await toggle();
-    connect();
-  }
-  function remember(to: '' | 'windows') {
-    tab.node.Opt.engine = to;
-    const saved = byId(tab.node.Id);
-    if (!saved) return;
-    saved.Opt.engine = to;
-    save();
-  }
-  /** Waits for a picture after sign-in. The Windows control cannot tell, so the real screen is looked at. */
-  function look(tries = 0, dark = 0) {
-    clearTimeout(watch);
-    const mine = trial;
-    watch = window.setTimeout(async () => {
-      const on = () => tab.state === 'on' && mine === trial;
-      if (!on()) return;
-      // The built-in engine reports its first picture itself
-      const seen =
-        engine === 'rust' ? 'black' : await invoke<string>('rdp_check', { tab: tab.id }).catch(() => 'unknown');
-      if (!on()) return;
-      if (seen === 'picture') return works();
-      if (seen !== 'unknown') dark++;
-      if (dark >= (engine === 'rust' ? 15 : 7) || (seen === 'outside' && dark >= 2)) another();
-      else if (tries < 90) look(tries + 1, dark);
-    }, 1000);
-  }
   function stop(reason: string) {
-    clearTimeout(watch);
-    // Another engine helps with protocol trouble, but not with a wrong password or a server that is off
-    const clear = [
-      t('Sign-in refused: check the user name, password and domain.'),
-      t('Stopped because the certificate was not trusted.'),
-      t('The computer refused the connection. Check the port and Remote Desktop.'),
-      t('Timed out. Check the address, port and VPN.')
-    ].some(x => reason.startsWith(x));
-    if (engine === 'rust' && tab.state === 'connecting' && !clear) {
-      // The time ran out while the person was reading the question about the certificate
-      if (questioned) {
-        questioned = false;
-        return void connect('rust');
-      }
-      if (another()) return;
-    }
+    // The time ran out while the person was reading the question about the certificate
+    const refused = reason.startsWith(t('Sign-in refused: check the user name, password and domain.'));
+    if (questioned && tab.state === 'connecting' && !refused && reason.startsWith(t('Could not connect.')))
+      return void connect();
     // Ask for the password again only if it was refused
-    failed = tab.state !== 'on' && reason.startsWith(t('Sign-in refused: check the user name, password and domain.'));
+    failed = tab.state !== 'on' && refused;
     tab.state = 'off';
-    engine = '';
     why = reason;
     if (full) toggle();
   }
 
-  // The native window covers the page, so follow the layout and step aside for dialogs and menus
-  let placed = '';
-  function follow() {
-    if (engine !== 'native') return;
-    const show = visible && tab.state !== 'off' && !document.querySelector('dialog[open], .menu, .palette');
-    const a = area(),
-      now = JSON.stringify([a, show]);
-    if (now === placed) return;
-    placed = now;
-    invoke('rdp_place', { tab: tab.id, area: a, show, resize: false });
-    if (show) fitLater();
-  }
   let fitTimer = 0;
   function fitLater() {
     clearTimeout(fitTimer);
     fitTimer = window.setTimeout(() => {
-      if (tab.state !== 'on' || !visible || box.clientWidth < 100 || (engine === 'native' && !ready)) return;
+      if (tab.state !== 'on' || !visible || box.clientWidth < 100) return;
       const a = area(),
         key = shape(a);
       if (key === asked) return;
       asked = key;
-      if (engine === 'native') invoke('rdp_place', { tab: tab.id, area: a, show: true, resize: true });
-      else invoke('rdp_resize', { tab: tab.id, area: a });
+      invoke('rdp_resize', { tab: tab.id, area: a });
     }, 500);
   }
 
-  // ---- Input for the canvas engine: one message per frame, in order ----
+  // ---- Input: one message per frame, in order ----
   type Input = Record<string, unknown>;
   let queue: Input[] = [],
     frame = 0;
@@ -194,7 +111,7 @@
     invoke('rdp_input', { tab: tab.id, list });
   }
   function send(i: Input, now = true) {
-    if (tab.state !== 'on' || engine !== 'rust') return;
+    if (tab.state !== 'on') return;
     if (i.t === 'move' && queue.at(-1)?.t === 'move') queue.pop();
     queue.push(i);
     if (now) flush();
@@ -265,27 +182,17 @@
     focus();
   }
   function focus() {
-    if (engine === 'native') invoke('rdp_focus', { tab: tab.id });
-    else cv?.focus();
+    cv?.focus();
   }
   async function showLog() {
     const dir = await invoke<string>('data_path');
     invoke('reveal_local', { path: `${dir}\\logs\\rdp.log` }).catch(e => toast(String(e), true));
   }
-  const external = () =>
-    invoke('open_mstsc', { host: tab.node.Host, port: tab.node.Port }).catch(e =>
-      ui.alert(t('Could not open Remote Desktop'), String(e))
-    );
-
   onMount(() => {
-    const observer = new ResizeObserver(() => {
-      follow();
-      fitLater();
-    });
+    const observer = new ResizeObserver(fitLater);
     observer.observe(box);
     const timer = setInterval(() => {
-      follow();
-      if (tab.state === 'connecting' && engine === 'rust' && asks.some(a => a.tab === tab.id)) questioned = true;
+      if (tab.state === 'connecting' && asks.some(a => a.tab === tab.id)) questioned = true;
     }, 100);
     const off = [
       listen<{ tab: string; reason: string }>('closed', e => {
@@ -293,19 +200,7 @@
       }),
       listen<{ tab: string; event: string }>('screen', e => {
         if (e.payload.tab !== tab.id) return;
-        if (e.payload.event === 'fullscreen') {
-          if (tab.state === 'on' && active) toggle();
-          return;
-        }
-        if (e.payload.event === 'ready') {
-          if (engine === 'rust') return works();
-          setTimeout(() => {
-            ready = true;
-            fitLater();
-          }, 1500);
-          look();
-          return;
-        }
+        if (e.payload.event === 'ready') return;
         if (e.payload.event !== 'connected') {
           cursor = e.payload.event;
           return;
@@ -313,7 +208,6 @@
         const first = tab.state !== 'on';
         tab.state = 'on';
         failed = false;
-        if (first && engine === 'rust') look();
         if (first && active) focus();
       })
     ];
@@ -325,7 +219,6 @@
       observer.disconnect();
       clearInterval(timer);
       clearTimeout(fitTimer);
-      clearTimeout(watch);
       [...off, pointers].forEach(o => o.then(f => f()));
       if (full) getCurrentWindow().setFullscreen(false);
     };
@@ -349,21 +242,9 @@
 <div class={['wrap', { full }]}>
   <div class="bar">
     <span>{tab.state === 'connecting' ? t('Connecting to {0}...', address(tab.node)) : address(tab.node)}</span>
-    {#if engine === 'rust'}<button
-        class="flat"
-        disabled={tab.state !== 'on'}
-        onclick={() => press(['ControlLeft', 'AltLeft', 'Delete'])}
-      >
-        Ctrl+Alt+Del
-      </button>
-    {:else if engine === 'native'}<small>{t('Ctrl+Alt+End sends Ctrl+Alt+Del')}</small>{/if}
-    {#if windows && engine}<button
-        class="flat"
-        title={t('Try this if the screen stays black or the picture is wrong.')}
-        onclick={change}
-      >
-        {engine === 'native' ? t('Use the built-in engine') : t('Use the Windows engine')}
-      </button>{/if}
+    <button class="flat" disabled={tab.state !== 'on'} onclick={() => press(['ControlLeft', 'AltLeft', 'Delete'])}>
+      Ctrl+Alt+Del
+    </button>
     <button class="flat" disabled={tab.state !== 'on'} onclick={toggle}>
       <Icon name="full" />
       {full ? t('Exit full screen') : t('Full screen')}
@@ -399,11 +280,7 @@
         <div>
           <button class="main" onclick={() => connect()}>
             {t('Reconnect')}
-          </button>{#if windows}<button onclick={change}>
-              {t('Try the other engine')}
-            </button><button onclick={external}>
-              {t('Open in Remote Desktop')}
-            </button><button onclick={showLog}>{t('Show the log')}</button>{/if}
+          </button><button onclick={showLog}>{t('Show the log')}</button>
         </div>
       </div>
     {/if}

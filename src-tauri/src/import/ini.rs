@@ -179,7 +179,5 @@ pub fn rdp(text: &str, folder: &[&str], name: &str, out: &mut Imported) {
     };
     if let Some(n) = out.add(folder.iter().copied(), Some(Kind::Rdp), name, host, p, &user) {
         n.opt.admin = get("administrative session") == "1";
-        n.opt.drives = !get("drivestoredirect").is_empty();
-        n.opt.printers = get("redirectprinters") == "1";
     }
 }

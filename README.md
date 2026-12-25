@@ -40,8 +40,6 @@ Free, open source (MIT), with no session limit. For Windows, macOS and Linux.
 
 **Remote desktops**
 - RDP with its own engine, [IronRDP](https://github.com/Devolutions/IronRDP), on every system: clipboard, sound, resizing, full screen
-- On Windows, the Remote Desktop control of the system can be chosen per session for drives and printers, and takes over
-  if the built-in engine cannot show a server
 - VNC through [noVNC](https://github.com/novnc/noVNC)
 
 **Tools**: port scan, DNS lookup, ping, traceroute, Wake-on-LAN, and HTTP, FTP and TFTP servers for a folder of this computer

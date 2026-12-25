@@ -141,6 +141,32 @@ async fn ssh_password() {
     );
 }
 
+type Shot = (usize, usize, Vec<u8>);
+/// Puts a frame on a copy of the screen, like `draw` in Screen.svelte.
+fn draw(s: &mut Shot, f: &[u8]) {
+    let n = |i: usize| u16::from_le_bytes([f[i * 2], f[i * 2 + 1]]) as usize;
+    if (s.0, s.1) != (n(0), n(1)) {
+        *s = (n(0), n(1), vec![0; n(0) * n(1) * 4])
+    }
+    let mut from = 8 + n(2) * 8;
+    for i in 0..n(2) {
+        let (x, y, w, h) = (n(4 + i * 4), n(5 + i * 4), n(6 + i * 4), n(7 + i * 4));
+        for row in y..y + h {
+            let a = (row * s.0 + x) * 4;
+            s.2[a..a + w * 4].copy_from_slice(&f[from..from + w * 4]);
+            from += w * 4
+        }
+    }
+    assert_eq!(from, f.len());
+}
+fn save(s: &Shot, name: &str) {
+    if let Ok(d) = std::env::var("DQT_OUT") {
+        let mut b = format!("P6 {} {} 255\n", s.0, s.1).into_bytes();
+        b.extend(s.2.chunks(4).flat_map(|p| [p[0], p[1], p[2]]));
+        std::fs::write(format!("{d}/{name}.ppm"), b).unwrap()
+    }
+}
+
 #[test]
 fn rdp_draws_types_and_resizes() {
     let Some((user, password, host, port)) = parse("DQT_RDP") else { return };
@@ -157,16 +183,7 @@ fn rdp_draws_types_and_resizes() {
         trust,
         asker(None, true, n.clone()),
         Arc::new(move |f: Vec<u8>| {
-            let v: Vec<usize> = f[..12].chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]]) as usize).collect();
-            let mut s = sc.lock().unwrap();
-            if (s.0, s.1) != (v[4], v[5]) {
-                *s = (v[4], v[5], vec![0; v[4] * v[5] * 4])
-            }
-            for y in 0..v[3] {
-                let (a, b) = (((v[1] + y) * v[4] + v[0]) * 4, 12 + y * v[2] * 4);
-                s.2[a..a + v[2] * 4].copy_from_slice(&f[b..b + v[2] * 4])
-            }
-            drop(s);
+            draw(&mut sc.lock().unwrap(), &f);
             if let Some(x) = &*s2.lock().unwrap() {
                 x.ack()
             }
@@ -180,16 +197,8 @@ fn rdp_draws_types_and_resizes() {
     )
     .unwrap();
     *slot.lock().unwrap() = Some(s.clone());
-    let save = |name: &str| {
-        let s = screen.lock().unwrap();
-        if let Ok(d) = std::env::var("DQT_OUT") {
-            let mut b = format!("P6 {} {} 255\n", s.0, s.1).into_bytes();
-            b.extend(s.2.chunks(4).flat_map(|p| [p[0], p[1], p[2]]));
-            std::fs::write(format!("{d}/{name}.ppm"), b).unwrap()
-        }
-    };
     std::thread::sleep(Duration::from_secs(12));
-    save("rdp1");
+    save(&screen.lock().unwrap(), "rdp1");
     s.input(vec![
         rdp::Input::Button { b: 0, down: true, x: 200, y: 150 },
         rdp::Input::Button { b: 0, down: false, x: 200, y: 150 },
@@ -200,7 +209,7 @@ fn rdp_draws_types_and_resizes() {
         std::thread::sleep(Duration::from_millis(100));
     }
     std::thread::sleep(Duration::from_secs(2));
-    save("rdp2");
+    save(&screen.lock().unwrap(), "rdp2");
     for (w, h) in [(1500, 900), (1024, 700), (1920, 1080), (1301, 700)] {
         s.resize(w, h, 100);
         std::thread::sleep(Duration::from_secs(5));
@@ -211,7 +220,7 @@ fn rdp_draws_types_and_resizes() {
         }
     }
     std::thread::sleep(Duration::from_secs(3));
-    save("rdp3");
+    save(&screen.lock().unwrap(), "rdp3");
     let size = {
         let s = screen.lock().unwrap();
         (s.0, s.1)
@@ -225,6 +234,73 @@ fn rdp_draws_types_and_resizes() {
     assert!(!early);
     assert!(log.iter().any(|e| e == "Connected") && log.iter().any(|e| e.starts_with("Closed")));
     assert_eq!(n.load(Ordering::SeqCst), 1);
+}
+
+fn size(var: &str, or: u16) -> u16 {
+    std::env::var(var).map_or(or, |v| v.parse().unwrap())
+}
+
+/// Watches a server with a moving picture for DQT_WATCH seconds. The frames are counted and the last one is saved.
+#[test]
+fn rdp_shows_whole_frames() {
+    let (Some((user, password, host, port)), Ok(secs)) = (parse("DQT_RDP"), std::env::var("DQT_WATCH")) else { return };
+    let d = tempfile::tempdir().unwrap();
+    rdp::log_to(d.path().join("rdp.log"));
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_writer(std::io::stderr)
+        .try_init();
+    let screen = Arc::new(Mutex::new((0usize, 0usize, Vec::<u8>::new())));
+    let slot = Arc::new(Mutex::new(None::<rdp::Session>));
+    let (sc, s2, frames) = (screen.clone(), slot.clone(), Arc::new(AtomicUsize::new(0)));
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    let f2 = frames.clone();
+    // Draws like the interface does: slowly, and on another thread
+    std::thread::spawn(move || {
+        for f in rx {
+            draw(&mut sc.lock().unwrap(), &f);
+            f2.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(16));
+            if let Some(x) = &*s2.lock().unwrap() {
+                x.ack()
+            }
+        }
+    });
+    let tx = Mutex::new(tx);
+    let s = rdp::start(
+        rdp::Options {
+            host,
+            port,
+            user,
+            password,
+            width: size("DQT_W", 1650),
+            height: size("DQT_H", 878),
+            scale: 100,
+            admin: false,
+            mute: std::env::var("DQT_SOUND").is_err(),
+        },
+        Arc::new(TrustStore::new(d.path())),
+        Arc::new(|_, _, _, _| {
+            // A person needs time to read the question
+            let ms = std::env::var("DQT_THINK").map_or(0, |v| v.parse().unwrap());
+            std::thread::sleep(Duration::from_millis(ms));
+            Some(Reply { text: String::new(), save: false })
+        }),
+        Arc::new(move |f| drop(tx.lock().unwrap().send(f))),
+        Arc::new(|_| {}),
+        None,
+    )
+    .unwrap();
+    *slot.lock().unwrap() = Some(s.clone());
+    std::thread::sleep(Duration::from_secs(secs.parse().unwrap()));
+    save(&screen.lock().unwrap(), "watch");
+    s.close();
+    std::thread::sleep(Duration::from_secs(1));
+    eprintln!(
+        "{} frames\n{}",
+        frames.load(Ordering::SeqCst),
+        std::fs::read_to_string(d.path().join("rdp.log")).unwrap()
+    );
 }
 
 async fn echo_server() -> u16 {

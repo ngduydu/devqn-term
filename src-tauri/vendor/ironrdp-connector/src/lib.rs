@@ -606,6 +606,12 @@ pub trait Sequence: Send {
 
     fn state(&self) -> &dyn State;
 
+    /// Whether `input` belongs to a channel this sequence does not handle, so that the driver keeps it for the session
+    /// that follows.
+    fn defers(&self, _input: &[u8]) -> bool {
+        false
+    }
+
     /// Advances the sequence.
     ///
     /// `received_at` is when `input` arrived on the wire, as observed by the I/O

@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.4.0
+
+- RDP pictures are put together in memory and shown as whole frames. Before, every small piece was drawn on its own and
+  waited for the window, which looked like constant refreshing
+- RDP uses the modern graphics channel, skips areas that did not really change, and never waits for the window
+- RDP: data of the sound, clipboard and graphics channels that arrives while the screen size changes is no longer lost.
+  Losing it could leave a black screen when sound was on
+- One RDP engine, the one built into the app. The Remote Desktop control of Windows and its buttons are gone
+
 ## 1.3.1
 
 - Built-in RDP engine: changing the window size or going full screen no longer ends the connection, and compressed messages of the server no longer break sign-in or the picture

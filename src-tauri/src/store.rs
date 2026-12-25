@@ -47,10 +47,6 @@ pub struct Opt {
     pub auto: bool,
     pub color: String,
     pub tunnels: Vec<crate::tunnel::Tunnel>,
-    /// RDP: "windows" uses the control of Windows first. Anything else means the built-in engine.
-    pub engine: String,
-    pub drives: bool,
-    pub printers: bool,
     pub admin: bool,
     pub mute: bool,
     /// FTP: encrypt with TLS.

@@ -1768,6 +1768,16 @@ impl Sequence for ClientConnector {
         &self.state
     }
 
+    fn defers(&self, input: &[u8]) -> bool {
+        match &self.state {
+            ClientConnectorState::CapabilitiesExchange { connection_activation }
+            | ClientConnectorState::ConnectionFinalization { connection_activation } => {
+                self.message_channel_pdu(input).is_none() && connection_activation.defers(input)
+            }
+            _ => false,
+        }
+    }
+
     fn step(
         &mut self,
         input: &[u8],

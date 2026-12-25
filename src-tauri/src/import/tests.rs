@@ -115,12 +115,11 @@ fn one_file_per_session() {
 
 #[test]
 fn rdp_file() {
-    let (v, i) = run(
+    let (v, _) = run(
         "office pc.rdp",
         "screen mode id:i:2\r\nfull address:s:pc.example:3390\r\nusername:s:me\r\ndomain:s:D\r\ndrivestoredirect:s:*\r\n",
     );
     assert_eq!(v, ["office pc Rdp D\\me@pc.example:3390"]);
-    assert!(i.nodes[0].opt.drives);
 }
 
 #[test]
