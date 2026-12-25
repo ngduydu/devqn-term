@@ -12,7 +12,8 @@ The backend is Rust (`src-tauri/src`), the interface is Svelte 5 and TypeScript 
 | --- | --- |
 | `lib.rs` | Commands called by the interface |
 | `ssh.rs`, `tunnel.rs`, `x11.rs` | SSH connections, tunnels, X11 |
-| `files.rs`, `ftp.rs` | File panel over SFTP and FTP |
+| `files.rs`, `ftp.rs` | One set of file operations for this computer, SFTP and FTP |
+| `transfer.rs`, `edit.rs` | Transfer queue, folder comparison, editing in other programs |
 | `rdp.rs` | RDP with IronRDP, drawn on a canvas |
 | `rdpwin.rs`, `axhost.rs` | RDP with the Windows control |
 | `term.rs`, `net.rs` | Local shells, serial, Telnet, network tools |
@@ -23,7 +24,8 @@ The backend is Rust (`src-tauri/src`), the interface is Svelte 5 and TypeScript 
 | --- | --- |
 | `App.svelte` | Window, tabs, panes, keyboard |
 | `app.svelte.ts` | Shared state and helpers |
-| `Terminal`, `Screen`, `Vnc`, `Files` | Content of a tab |
+| `Terminal`, `Screen`, `Vnc`, `FileManager` | Content of a tab |
+| `pane.svelte.ts`, `transfers.svelte.ts` | State of a file panel and of the transfer queue |
 | `locales/` | Translations |
 
 ## Before a pull request

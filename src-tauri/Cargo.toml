@@ -1,6 +1,6 @@
 [package]
 name = "devqn-term"
-version = "1.0.0"
+version = "1.1.0"
 description = "SSH, RDP, SFTP, VNC and more in one window"
 authors = ["DEVQN"]
 license = "MIT"
@@ -17,6 +17,7 @@ tauri-build = { version = "2", features = [] }
 anyhow = "1"
 base64 = "0.22"
 dirs = "6"
+jiff = "0.2"
 portable-pty = "0.9"
 russh = "0.67"
 russh-sftp = "4"
@@ -30,9 +31,10 @@ tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-util", "fs"] }
 tokio-util = "0.7"
+trash = "5"
 uuid = { version = "1", features = ["v4", "serde"] }
 
-# RDP thuần Rust, chạy được trên cả ba hệ điều hành
+# RDP in pure Rust, for all three systems
 ironrdp = { version = "0.19", features = ["input", "pdu"] }
 ironrdp-client = { version = "0.3", features = ["rustls", "clipboard"] }
 ironrdp-tls = { version = "0.3", features = ["rustls-verifier"] }

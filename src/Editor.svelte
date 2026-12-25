@@ -2,7 +2,9 @@
   import { onMount } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { basicSetup } from 'codemirror';
-  import { EditorState } from '@codemirror/state';
+  import { LanguageDescription } from '@codemirror/language';
+  import { languages } from '@codemirror/language-data';
+  import { Compartment, EditorState } from '@codemirror/state';
   import { EditorView, keymap } from '@codemirror/view';
   import { oneDark } from '@codemirror/theme-one-dark';
   import Modal from './Modal.svelte';
@@ -31,7 +33,7 @@
     try {
       await invoke('fs_write', { tab, path, content: view.state.sliceDoc().replace(/\n/g, crlf ? '\r\n' : '\n') });
       dirty = !doc.eq(view.state.doc);
-      note = t('Saved to the server.');
+      note = t('Saved.');
       onsaved();
     } catch (e) {
       note = t('Not saved: {0}', String(e));
@@ -52,6 +54,7 @@
       return;
     onclose();
   }
+  const syntax = new Compartment();
   onMount(() => {
     view = new EditorView({
       parent: el,
@@ -69,6 +72,7 @@
             }
           ]),
           basicSetup,
+          syntax.of([]),
           ...(document.documentElement.dataset.theme === 'light' ? [] : [oneDark]),
           EditorView.updateListener.of(u => {
             if (u.docChanged) {
@@ -80,6 +84,11 @@
       })
     });
     view.focus();
+    const name = path.split(/[\\/]/).pop() ?? '';
+    LanguageDescription.matchFilename(languages, name)
+      ?.load()
+      .then(x => view.dispatch({ effects: syntax.reconfigure(x) }))
+      .catch(() => {});
     return () => view.destroy();
   });
 </script>
@@ -92,7 +101,7 @@
       onclick={save}
       disabled={busy || !dirty}
     >
-      {t('Save to server')}
+      {tab ? t('Save to server') : t('Save')}
     </button>
   </footer>
 </Modal>

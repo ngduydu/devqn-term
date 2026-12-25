@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.1.0
+
+- File manager with two panels for SFTP, FTP and SSH sessions, also between two servers
+- Transfer queue: parallel files, pause, resume after a lost connection, speed limit, choices for existing files
+- Show differences, synchronize folders, compare and merge text files, search, bookmarks, permissions for whole trees
+- Edit server files in another program with automatic upload; syntax colors in the built-in editor
+- Home page, toolbar names, terminal menu, colored errors and addresses, tabs can be renamed, colored and dragged
+- Windows: RDP no longer opens a separate window and leaves the tab black. Full screen now stays inside the app
+- Reconnecting from the tab menu works again
+
 ## 1.0.0
 
 - RDP uses the control built into Windows; IronRDP on macOS and Linux

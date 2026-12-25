@@ -73,6 +73,7 @@ pub fn open(
                 events(Event::Connected)
             }
             4 => events(Event::Closed(reason(&t, args.first().map_or(0, int)))),
+            8 | 9 => events(Event::FullScreen), // Ctrl+Alt+Break
             10 => events(Event::Closed(t!("Remote Desktop error: {0}", args.first().map_or(0, int)))),
             _ => {}
         })?;
@@ -118,6 +119,9 @@ fn setup(c: &Control, o: &Options, r: Rect) -> Result<()> {
     let _ = a.put("EnableAutoReconnect", true);
     let _ = a.put("MaxReconnectAttempts", 20);
     let _ = a.put("GrabFocusOnConnect", false);
+    // The control's own full screen is a separate window that leaves an empty tab behind, so the app does it instead
+    let _ = a.put("ContainerHandledFullScreen", 1);
+    let _ = c.put("FullScreen", false);
     let _ = a.put("NetworkConnectionType", 7); // detect the network speed
     let _ = a.put("keepAliveInterval", 60_000);
     if let Ok(s) = c.child("SecuredSettings3").or_else(|_| c.child("SecuredSettings2")) {
@@ -166,11 +170,6 @@ pub fn place(tab: &str, r: Rect, show: bool, resize: bool) {
 pub fn focus(tab: &str) {
     if let Some(c) = live(tab) {
         c.focus()
-    }
-}
-pub fn full(tab: &str) {
-    if let Some(c) = live(tab) {
-        let _ = c.put("FullScreen", true);
     }
 }
 pub fn close(tab: &str) {

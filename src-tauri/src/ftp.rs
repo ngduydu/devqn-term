@@ -1,17 +1,18 @@
 //! FTP and FTPS. A connection does one thing at a time, so it is reopened after a failed transfer.
 use crate::{
     ask::AskFn,
-    files::{Entry, Progress, join},
+    files::{Entry, Progress, join, pump},
     trust::TrustStore,
 };
 use anyhow::{Context, Result, anyhow, bail};
 use std::{str::FromStr, sync::Arc, time::UNIX_EPOCH};
 use suppaftp::{
+    Status,
     list::{File, ListParser},
     tokio::{AsyncRustlsConnector, AsyncRustlsFtpStream},
     types::FileType,
 };
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncWrite};
 
 #[derive(Clone)]
 pub struct Login {
@@ -114,10 +115,11 @@ impl Ftp {
         let parsed = lines
             .iter()
             .filter_map(|l| if self.mlsd { ListParser::parse_mlsd(l).ok() } else { File::from_str(l).ok() });
-        let mut v: Vec<Entry> = parsed
+        Ok(parsed
             .filter(|f| !matches!(f.name(), "." | "..") && !f.name().contains('/'))
             .map(|f| Entry {
                 name: f.name().into(),
+                hidden: f.name().starts_with('.'),
                 path: join(dir, f.name()),
                 dir: f.is_directory(),
                 link: f.is_symlink(),
@@ -125,34 +127,39 @@ impl Ftp {
                 mode: None,
                 modified: f.modified().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()),
             })
-            .collect();
-        v.sort_by_key(|e| (!e.dir, e.name.to_lowercase()));
-        Ok(v)
+            .collect())
+    }
+
+    /// `None` when the server does not know the file or cannot tell its size.
+    pub async fn size(&mut self, path: &str) -> Result<Option<u64>> {
+        safe(path)?;
+        Ok(self.live().await?.size(path).await.ok().map(|n| n as u64))
+    }
+    pub async fn set_modified(&mut self, path: &str, secs: u64) -> Result<()> {
+        safe(path)?;
+        let time = jiff::Timestamp::from_second(secs as i64)?.strftime("%Y%m%d%H%M%S").to_string();
+        self.live().await?.custom_command(format!("MFMT {time} {path}"), &[Status::File]).await?;
+        Ok(())
+    }
+    /// Another connection to the same server, for a transfer next to this one.
+    pub async fn another(&self) -> Result<Self> {
+        Self::open(self.login.clone(), self.trust.clone(), self.ask.clone()).await
     }
 
     pub async fn get(
         &mut self,
         path: &str,
+        offset: u64,
         out: &mut (dyn AsyncWrite + Unpin + Send),
-        name: &str,
-        p: &mut Progress<'_>,
+        p: &Progress<'_>,
     ) -> Result<()> {
         safe(path)?;
-        let c = self.live().await?;
-        let total = c.size(path).await.unwrap_or(0) as u64;
+        self.live().await?;
         // Take the connection out: if the transfer fails it is dropped, and the next call reconnects
         let mut c = self.conn.take().context(t!("not connected"))?;
+        c.resume_transfer(offset as usize).await?;
         let mut s = c.retr_as_stream(path).await.map_err(|e| anyhow!(t!("Cannot read {0}: {1}", path, e)))?;
-        let (mut b, mut done) = (vec![0; 128 * 1024], 0);
-        loop {
-            let n = s.read(&mut b).await?;
-            if n == 0 {
-                break;
-            }
-            out.write_all(&b[..n]).await?;
-            done += n as u64;
-            p.step(name, done, total.max(done))?;
-        }
+        pump(&mut s, out, offset, p).await?;
         s.finish().await.map_err(|e| anyhow!(t!("The server reported a failed transfer: {0}", e)))?;
         self.conn = Some(c);
         Ok(())
@@ -161,25 +168,16 @@ impl Ftp {
     pub async fn put(
         &mut self,
         path: &str,
+        offset: u64,
         input: &mut (dyn AsyncRead + Unpin + Send),
-        total: u64,
-        name: &str,
-        p: &mut Progress<'_>,
+        p: &Progress<'_>,
     ) -> Result<()> {
         safe(path)?;
         self.live().await?;
         let mut c = self.conn.take().context(t!("not connected"))?;
+        c.resume_transfer(offset as usize).await?;
         let mut s = c.put_with_stream(path).await.map_err(|e| anyhow!(t!("Cannot write {0}: {1}", path, e)))?;
-        let (mut b, mut done) = (vec![0; 128 * 1024], 0);
-        loop {
-            let n = input.read(&mut b).await?;
-            if n == 0 {
-                break;
-            }
-            s.write_all(&b[..n]).await?;
-            done += n as u64;
-            p.step(name, done, total.max(done))?;
-        }
+        pump(input, &mut s, offset, p).await?;
         s.finish().await.map_err(|e| anyhow!(t!("The server reported a failed transfer: {0}", e)))?;
         self.conn = Some(c);
         Ok(())

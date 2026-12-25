@@ -33,6 +33,8 @@ pub struct Options {
 pub enum Event {
     Connected,
     Cursor(&'static str),
+    /// The user asked to enter or leave full screen with the keyboard (Windows control only).
+    FullScreen,
     Closed(String),
 }
 

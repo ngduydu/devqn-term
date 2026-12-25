@@ -31,6 +31,18 @@
     follow: 'M12 4a8 8 0 100 16 8 8 0 000-16zM12 9v3l2 2',
     run: 'M6 4l13 8-13 8z',
     record: 'M12 7a5 5 0 100 10 5 5 0 000-10z',
+    left: 'M19 12H5M11 6l-6 6 6 6',
+    right: 'M5 12h14M13 6l6 6-6 6',
+    pause: 'M8 5v14M16 5v14',
+    star: 'M12 4l2.5 5.2 5.7.8-4.1 4 1 5.7-5.1-2.7-5.1 2.7 1-5.7-4.1-4 5.7-.8z',
+    sync: 'M4 9h14M14 5l4 4-4 4M20 15H6M10 11l-4 4 4 4',
+    compare: 'M4 5h6v14H4zM14 5h6v14h-6zM16 9h2M16 13h2M6 9h2',
+    chain: 'M9 12h6M10 8H7a4 4 0 000 8h3M14 8h3a4 4 0 010 8h-3',
+    pc: 'M4 5h16v11H4zM2 20h20',
+    down: 'M6 9l6 6 6-6',
+    warn: 'M12 4l9 16H3zM12 10v4M12 17h.01',
+    check: 'M5 12l5 5 9-10',
+    dots: 'M5 12h.01M12 12h.01M19 12h.01',
     eye: 'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 9a3 3 0 100 6 3 3 0 000-6z'
   };
   let { name, size = 15, color = 'currentColor' }: { name: string; size?: number; color?: string } = $props();

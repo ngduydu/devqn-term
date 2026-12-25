@@ -4,6 +4,8 @@
   import { listen } from '@tauri-apps/api/event';
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import AskDialog from './AskDialog.svelte';
+  import ConflictDialog from './ConflictDialog.svelte';
+  import Home from './Home.svelte';
   import Icon from './Icon.svelte';
   import ImportDialog from './ImportDialog.svelte';
   import KindIcon from './KindIcon.svelte';
@@ -32,16 +34,20 @@
     openShell,
     openTab,
     ownerOf,
+    reconnect,
     save,
     saveSettings,
     settings,
     show,
     split,
+    toast,
+    toasts,
     type,
     ui,
     walk
   } from './app.svelte';
   import { detect, setLanguage, t } from './i18n.svelte';
+  import { setup, transfers, unfinished } from './transfers.svelte';
   import { colors, type Kind, type Node, type Settings, type Snippet, type Tab } from './types';
 
   type Panel = 'settings' | 'import' | 'tools' | 'snippets' | 'run' | 'palette' | 'tunnels';
@@ -243,6 +249,7 @@
       if (current) closeTab(current);
     } else if ((e.ctrlKey || e.metaKey) && e.code === 'Comma') panel = 'settings';
     else if (e.ctrlKey && e.code === 'Tab') cycle(e.shiftKey ? -1 : 1);
+    else if (e.key === 'F11') getCurrentWindow().setFullscreen((fullscreen = !fullscreen));
     else return;
     e.preventDefault();
   }
@@ -267,6 +274,22 @@
       j = i + step;
     if (j >= 0 && j < app.tabs.length) app.tabs.splice(j, 0, app.tabs.splice(i, 1)[0]);
   }
+  async function renameTab(tab: Tab) {
+    const name = await ui.prompt(t('Name of the tab'), tab.title ?? tab.node.Name);
+    if (name) tab.title = name;
+  }
+  // Tabs are dragged with the pointer, like the session tree
+  let held = '';
+  function dragTab(e: PointerEvent) {
+    if (!held || !(e.buttons & 1)) return void (held = '');
+    const id = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>('[data-tab]')?.dataset.tab;
+    if (!id || id === held) return;
+    const from = app.tabs.findIndex(x => x.id === held),
+      to = app.tabs.findIndex(x => x.id === id);
+    if (from >= 0 && to >= 0) app.tabs.splice(to, 0, app.tabs.splice(from, 1)[0]);
+  }
+  const markOf = (x: Tab) => colors[x.color ?? x.node.Opt.color] ?? 'transparent';
+  let fullscreen = false;
   const visible = (id: string) => app.panes.includes(id);
   const reveal = (on: boolean) => (el: HTMLElement) => {
     if (on) el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -285,6 +308,7 @@
       Object.assign(settings, (await invoke<Partial<Settings> | null>('load_settings')) ?? {});
       settings.language ||= detect();
       await setLanguage(settings.language);
+      setup();
       shells = await invoke('list_shells');
       try {
         const r = await invoke<{ sessions: Node[]; from_backup: boolean }>('load_sessions');
@@ -318,11 +342,20 @@
       const reply = await ui.push({ title: a.title, text: a.text, kind: a.kind, save: a.save, tab: a.tab });
       invoke('answer', { id: a.id, reply });
     });
+    listen<{ tab: string; name: string; error: string }>('edited', ({ payload: x }) =>
+      x.error
+        ? toast(t('{0} was not uploaded yet: {1}', x.name, x.error), true)
+        : toast(t('{0} was saved to the server.', x.name))
+    );
     listen<string>('notice', e => ui.alert(t('Notice'), e.payload));
     getCurrentWindow().onCloseRequested(async e => {
       const n = app.tabs.filter(x => x.state === 'on' && x.node.Kind !== 'Shell').length;
-      if (n && !(await ui.confirm(t('Quit DevQN Term?'), t('{0} sessions are still connected.', n), t('Quit'))))
-        e.preventDefault();
+      const files = transfers().filter(unfinished).length;
+      const why = [
+        ...(n ? [t('{0} sessions are still connected.', n)] : []),
+        ...(files ? [t('{0} files are not transferred yet.', files)] : [])
+      ];
+      if (why.length && !(await ui.confirm(t('Quit DevQN Term?'), why.join('\n'), t('Quit')))) e.preventDefault();
     });
   });
   // Closing a tab closes its open questions
@@ -345,7 +378,10 @@
   onkeydown={keys}
   onclick={() => (menu = null)}
   onblur={() => (menu = null)}
-  onpointermove={moving}
+  onpointermove={e => {
+    moving(e);
+    dragTab(e);
+  }}
   onpointerup={dropped}
   oncontextmenu={e => {
     if (!(e.target as HTMLElement).closest('input, textarea, pre, .cm-editor')) e.preventDefault();
@@ -375,28 +411,45 @@
       />
     </form>
     <div class="icons">
-      {#snippet tool(name: string, title: string, run: (e: MouseEvent) => void, on = false)}<button
-          class={['flat', { hot: on }]}
+      {#snippet tool(name: string, title: string, run: (e: MouseEvent) => void, label: string, on = false)}<button
+          class={['flat', { hot: on && name === 'multi', on, text: settings.toolbarText }]}
           {title}
           aria-label={title}
           aria-pressed={on}
           onclick={run}
         >
-          <Icon {name} size={17} />
+          <Icon {name} size={17} />{#if settings.toolbarText}<small>{label}</small>{/if}
         </button>{/snippet}
-      {@render tool('search', t('Search everything') + ' (Ctrl+Shift+P)', () => (panel = 'palette'))}
+      {@render tool('search', t('Search everything') + ' (Ctrl+Shift+P)', () => (panel = 'palette'), t('Search'))}
       {@render tool(
         'multi',
         t('Type into all SSH tabs at once'),
         () => (app.broadcast = !app.broadcast),
+        t('Type in all'),
         app.broadcast
       )}
-      {@render tool('split', t('Split the window'), e => openMenu(e, { kind: 'split' }))}
-      {@render tool('snippet', t('Snippets'), () => (panel = 'snippets'))}
-      {@render tool('run', t('Run a command on many servers'), () => (panel = 'run'))}
-      {@render tool('tools', t('Tools'), () => (panel = 'tools'))}
-      {@render tool('import', t('Import sessions'), () => (panel = 'import'))}
-      {@render tool('gear', t('Settings'), () => (panel = 'settings'))}
+      {@render tool('split', t('Split the window'), e => openMenu(e, { kind: 'split' }), t('Split'))}
+      {@render tool(
+        'folder',
+        t('File manager'),
+        () =>
+          current?.node.Kind === 'Ssh'
+            ? (current.files = !current.files)
+            : toast(t('Open an SSH session first.'), true),
+        t('Files'),
+        current?.files && current.node.Kind === 'Ssh'
+      )}
+      {@render tool(
+        'tunnel',
+        t('Tunnels'),
+        () => (current?.node.Kind === 'Ssh' ? (panel = 'tunnels') : toast(t('Open an SSH session first.'), true)),
+        t('Tunnels')
+      )}
+      {@render tool('snippet', t('Snippets'), () => (panel = 'snippets'), t('Snippets'))}
+      {@render tool('run', t('Run a command on many servers'), () => (panel = 'run'), t('Run on many'))}
+      {@render tool('tools', t('Tools'), () => (panel = 'tools'), t('Tools'))}
+      {@render tool('import', t('Import sessions'), () => (panel = 'import'), t('Import'))}
+      {@render tool('gear', t('Settings'), () => (panel = 'settings'), t('Settings'))}
     </div>
   </div>
   {#if app.broadcast}<div class="warn">
@@ -458,7 +511,7 @@
     <main>
       {#if app.tabs.length}
         <div class="tabs" role="tablist">
-          {#each app.tabs as x (x.id)}
+          {#each app.tabs as x, i (x.id)}
             <div
               class={['tab', { on: x.id === app.active, seen: visible(x.id) }]}
               role="tab"
@@ -466,7 +519,12 @@
               aria-selected={x.id === app.active}
               {@attach reveal(x.id === app.active)}
               title={address(x.node)}
-              style:--mark={colors[x.node.Opt.color] ?? 'transparent'}
+              style:--mark={markOf(x)}
+              data-tab={x.id}
+              onpointerdown={e => {
+                if (e.button === 0) held = x.id;
+              }}
+              ondblclick={() => renameTab(app.tabs[i])}
               onclick={() => show(x.id)}
               onkeydown={e => {
                 if (e.key === 'Enter') show(x.id);
@@ -476,7 +534,7 @@
               }}
               oncontextmenu={e => openMenu(e, { kind: 'tab', tab: x })}
             >
-              <i class={x.state}></i><KindIcon kind={x.node.Kind} size={13} /><span>{x.node.Name}</span>
+              <i class={x.state}></i><KindIcon kind={x.node.Kind} size={13} /><span>{x.title ?? x.node.Name}</span>
               <button
                 class="flat x"
                 aria-label={t('Close "{0}"?', x.node.Name)}
@@ -497,7 +555,7 @@
           <div
             class={['view', { hide: pane < 0, focus: x.id === app.active && app.panes.length > 1 }]}
             style:grid-area={pane < 0 ? 'a' : 'abcd'[pane]}
-            style:--mark={colors[x.node.Opt.color] ?? 'transparent'}
+            style:--mark={markOf(x)}
             onpointerdowncapture={() => (app.active = x.id)}
           >
             {#if x.node.Kind === 'Rdp'}<Screen tab={app.tabs[i]} active={x.id === app.active} visible={pane >= 0} />
@@ -511,8 +569,12 @@
           </div>
         {/each}
         {#each app.panes as p, i}{#if !p}<div class="blank" style:grid-area={'abcd'[i]}>
-              <h1>{t('No session open')}</h1>
-              <p>{t('Double-click a session on the left, or press Ctrl+Shift+P to search everything.')}</p>
+              <Home
+                oncreate={create}
+                onshell={() => openShell(t(shells[0]?.[0] ?? 'Default shell'), shells[0]?.[1] ?? [])}
+                onimport={() => (panel = 'import')}
+                onsearch={() => (panel = 'palette')}
+              />
             </div>{/if}{/each}
       </div>
     </main>
@@ -529,15 +591,25 @@
       </button><button onclick={() => split(4)}>{t('{0} panes', 4)}</button>
     {:else if menu.kind === 'tab' && menu.tab}
       {const x = $derived(menu.tab)}
-      <button
-        onclick={() => {
-          invoke('close_tab', { tab: x.id }).then(() => x.restart++);
-          show(x.id);
-        }}
-      >
+      <button onclick={() => reconnect(x)}>
         {t('Reconnect')}
       </button><button onclick={() => openTab(x.node, x.stored)}>{t('Duplicate')}</button>
+      <button onclick={() => renameTab(x)}>{t('Rename')}</button>
+      <div class="dots">
+        {#each ['', ...Object.keys(colors)] as c}<button
+            aria-label={c ? t('Color') : t('No color')}
+            style:background={colors[c] ?? 'var(--raise)'}
+            onclick={() => (x.color = c)}
+          ></button>{/each}
+      </div>
       {#if x.node.Kind === 'Ssh'}<button
+          onclick={() => {
+            x.files = !x.files;
+            show(x.id);
+          }}
+        >
+          {x.files ? t('Back to the terminal') : t('File manager')}
+        </button><button
           onclick={() => {
             show(x.id);
             panel = 'tunnels';
@@ -556,6 +628,13 @@
         }}
       >
         {t('Close the others')}
+      </button><button
+        onclick={async () => {
+          const i = app.tabs.findIndex(y => y.id === x.id);
+          for (const y of app.tabs.slice(i + 1)) await closeTab(y);
+        }}
+      >
+        {t('Close the ones to the right')}
       </button>
     {:else if menu.kind === 'node'}
       {const n = $derived(menu.node)}
@@ -588,6 +667,10 @@
 {:else if panel === 'run'}<RunDialog onclose={() => (panel = null)} />
 {:else if panel === 'palette'}<Palette {actions} onclose={() => (panel = null)} />
 {:else if panel === 'tunnels' && current}<TunnelDialog tab={current} onclose={() => (panel = null)} />{/if}
+<ConflictDialog />
+{#if toasts.length}<div class="toasts" role="status">
+    {#each toasts as x (x.id)}<div class={{ bad: x.bad }}>{x.text}</div>{/each}
+  </div>{/if}
 {#if asks.length}{#key asks[asks.length - 1]}<AskDialog ask={asks[asks.length - 1]} />{/key}{/if}
 
 <style>
@@ -611,6 +694,63 @@
   .icons {
     display: flex;
     margin-left: auto;
+  }
+  .icons .on {
+    color: var(--teal);
+  }
+  .text {
+    display: grid;
+    justify-items: center;
+    gap: 1px;
+    padding: 2px 8px;
+  }
+  .text small {
+    font-size: 11.5px;
+    color: var(--soft);
+  }
+  .top > button,
+  .top form {
+    align-self: center;
+  }
+  @media (max-width: 1180px) {
+    .text small {
+      display: none;
+    }
+    .text {
+      padding: 6px 7px;
+    }
+  }
+  .dots {
+    display: flex;
+    gap: 7px;
+    padding: 5px 10px;
+  }
+  .dots button {
+    width: 17px;
+    height: 17px;
+    padding: 0;
+    border-radius: 50%;
+  }
+  .toasts {
+    position: fixed;
+    right: 18px;
+    bottom: 40px;
+    z-index: 70;
+    display: grid;
+    gap: 8px;
+    max-width: 420px;
+  }
+  .toasts div {
+    background: var(--raise);
+    border: 1px solid var(--line);
+    border-left: 3px solid var(--teal);
+    border-radius: 7px;
+    padding: 9px 14px;
+    box-shadow: 0 6px 20px #0005;
+    overflow-wrap: anywhere;
+  }
+  .toasts .bad {
+    border-left-color: var(--red);
   }
   .hot,
   .hot:hover {
@@ -768,21 +908,13 @@
     pointer-events: none;
   }
   .blank {
-    display: grid;
-    place-content: center;
-    text-align: center;
-    padding: 20px;
+    min-height: 0;
     background: var(--term);
   }
   h1 {
     font-size: 20px;
     font-weight: 600;
     margin: 0 0 8px;
-  }
-  .blank p {
-    color: var(--dim);
-    margin: 0;
-    max-width: 46ch;
   }
   .fatal {
     padding: 40px;

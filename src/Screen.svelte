@@ -162,14 +162,13 @@
     cv.focus();
   }
   async function toggle() {
-    if (engine === 'native') return invoke('rdp_native', { tab: tab.id, action: 'full' });
     full = !full;
     send({ t: 'release' });
     await getCurrentWindow().setFullscreen(full);
-    cv.focus();
+    focus();
   }
   function focus() {
-    if (engine === 'native') invoke('rdp_native', { tab: tab.id, action: 'focus' });
+    if (engine === 'native') invoke('rdp_focus', { tab: tab.id });
     else cv?.focus();
   }
   const external = () =>
@@ -190,6 +189,10 @@
       }),
       listen<{ tab: string; event: string }>('screen', e => {
         if (e.payload.tab !== tab.id) return;
+        if (e.payload.event === 'fullscreen') {
+          if (tab.state === 'on' && active) toggle();
+          return;
+        }
         if (e.payload.event !== 'connected') {
           cursor = e.payload.event;
           return;

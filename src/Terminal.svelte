@@ -9,11 +9,14 @@
   import { SearchAddon } from '@xterm/addon-search';
   import { WebLinksAddon } from '@xterm/addon-web-links';
   import { WebglAddon } from '@xterm/addon-webgl';
+  import { save as saveFile } from '@tauri-apps/plugin-dialog';
+  import FileManager from './FileManager.svelte';
   import Files from './Files.svelte';
   import Icon from './Icon.svelte';
   import Monitor from './Monitor.svelte';
-  import { address, app, chain, cycle, drag, settings, type, ui, withUser } from './app.svelte';
+  import { address, app, chain, cycle, drag, saveSettings, settings, toast, type, ui, withUser } from './app.svelte';
   import { t } from './i18n.svelte';
+  import { highlighter } from './highlight';
   import { themes } from './themes';
   import type { Tab } from './types';
 
@@ -27,6 +30,8 @@
     query = $state(''),
     files = $state(true),
     width = $state(300),
+    menu = $state<{ x: number; y: number } | null>(null),
+    start = $state(''),
     why = $state(''),
     mounted = $state(false);
 
@@ -44,7 +49,7 @@
   const refit = () => {
     if (host?.clientWidth > 40 && host.clientHeight > 40) fit.fit();
   };
-  const canFocus = () => active && !document.querySelector('dialog[open], .palette');
+  const canFocus = () => active && !filesOnly && !tab.files && !document.querySelector('dialog[open], .palette');
 
   $effect(() => {
     term.options.theme = (themes[settings.termTheme] ?? themes.devqn).colors;
@@ -120,6 +125,32 @@
     const s = term.getSelection();
     if (s) writeText(s);
   };
+  /** Everything in the scrollback as plain text. */
+  async function saveOutput() {
+    const path = await saveFile({ defaultPath: `${tab.node.Name.replace(/[^\p{L}\p{N}._ -]/gu, '_')}.txt` });
+    if (!path) return;
+    const b = term.buffer.normal,
+      out: string[] = [];
+    for (let i = 0; i < b.length; i++) {
+      const line = b.getLine(i);
+      const text = line?.translateToString(true) ?? '';
+      if (line?.isWrapped && out.length) out[out.length - 1] += text;
+      else out.push(text);
+    }
+    try {
+      await invoke('fs_write', { tab: '', path, content: out.join('\n').trimEnd() + '\n' });
+      toast(t('Saved to {0}', path));
+    } catch (e) {
+      ui.alert(t('Not saved: {0}', path), String(e));
+    }
+  }
+  function find() {
+    finding = true;
+    setTimeout(() => findBox?.select());
+  }
+  function openMenu(e: MouseEvent) {
+    menu = { x: Math.min(e.clientX, innerWidth - 260), y: Math.max(8, Math.min(e.clientY, innerHeight - 370)) };
+  }
   function zoom(step: number) {
     settings.fontSize = step ? Math.min(40, Math.max(7, settings.fontSize + step)) : 14;
   }
@@ -133,15 +164,11 @@
     const mod = (e.ctrlKey && e.shiftKey) || e.metaKey;
     if (mod && e.code === 'KeyC') return hit(copy);
     if ((mod && e.code === 'KeyV') || (e.shiftKey && !e.ctrlKey && e.code === 'Insert')) return hit(paste);
-    if (mod && e.code === 'KeyF')
-      return hit(() => {
-        finding = true;
-        setTimeout(() => findBox?.select());
-      });
+    if (mod && e.code === 'KeyF') return hit(find);
     if (e.ctrlKey && e.code === 'Tab') return hit(() => cycle(e.shiftKey ? -1 : 1));
     if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.code === 'Digit0') return hit(() => zoom(0));
     // Leave the app shortcuts to the window
-    return !(mod && ['KeyN', 'KeyP', 'KeyW', 'KeyT'].includes(e.code));
+    return !(mod && ['KeyN', 'KeyP', 'KeyW', 'KeyT'].includes(e.code)) && e.key !== 'F11';
   });
   term.onData(data => {
     if (tab.state === 'off') {
@@ -175,6 +202,10 @@
       connect();
     }
   });
+  $effect(() => {
+    if (!settings.highlight || filesOnly) return;
+    return highlighter(term, () => settings.termTheme === 'paper');
+  });
   // Browsers allow about 16 WebGL contexts, so only visible terminals get one
   $effect(() => {
     if (!visible || filesOnly) return;
@@ -193,7 +224,7 @@
     return () => gl?.dispose();
   });
   $effect(() => {
-    if (!active || !visible || app.overlays) return;
+    if (!active || !visible || app.overlays || tab.files) return;
     // Repaint too: a WebKit terminal can stay stale after a dialog covered it
     requestAnimationFrame(() => {
       if (canFocus()) term.focus();
@@ -202,18 +233,31 @@
   });
 </script>
 
+<svelte:window onclick={() => (menu = null)} />
 <div class="wrap">
   <div class="body">
     {#if filesOnly}
       <div class="files wide">
-        <Files {tab} {active} />
+        <FileManager {tab} {active} />
         {#if tab.state === 'off'}<div class="over">
             <p>{why}</p>
             <button class="main" onclick={connect}>{t('Reconnect')}</button>
           </div>{/if}
       </div>
+    {:else if tab.files}
+      <div class="files wide"><FileManager {tab} {active} {start} onback={() => (tab.files = false)} /></div>
     {:else if kind === 'Ssh' && single && files}
-      <div class="files" style:width="{width}px"><Files {tab} {active} onhide={() => (files = false)} /></div>
+      <div class="files" style:width="{width}px">
+        <Files
+          {tab}
+          {active}
+          onhide={() => (files = false)}
+          onmanager={path => {
+            start = path;
+            tab.files = true;
+          }}
+        />
+      </div>
       <div
         class="split"
         onpointerdown={e => {
@@ -227,14 +271,15 @@
       <button class="flat show" title={t('Show files')} onclick={() => (files = true)}><Icon name="side" /></button>
     {/if}
     <div
-      class={['term', { gone: filesOnly }]}
+      class={['term', { gone: filesOnly || tab.files }]}
       style:background={(themes[settings.termTheme] ?? themes.devqn).colors.background}
       bind:this={host}
       role="presentation"
       onmouseup={() => settings.copyOnSelect && copy()}
       oncontextmenu={e => {
         e.preventDefault();
-        if (settings.rightClickPaste) paste();
+        if (settings.rightClickPaste && !e.ctrlKey && !e.shiftKey) paste();
+        else openMenu(e);
       }}
       onwheelcapture={e => {
         if (e.ctrlKey) {
@@ -261,6 +306,41 @@
       />
     {/if}
   </div>
+  {#if menu}
+    <div class="menu" style:left="{menu.x}px" style:top="{menu.y}px">
+      <button onclick={copy} disabled={!term.hasSelection()}>{t('Copy')}<kbd>Ctrl+Shift+C</kbd></button>
+      <button onclick={paste}>{t('Paste')}<kbd>Ctrl+Shift+V</kbd></button>
+      <button onclick={() => term.selectAll()}>{t('Select all')}</button>
+      <button onclick={find}>{t('Find')}<kbd>Ctrl+Shift+F</kbd></button>
+      <hr />
+      <button onclick={saveOutput}>{t('Save the output to a file')}</button>
+      <button onclick={() => term.clear()}>{t('Clear the scrollback')}</button>
+      <button
+        onclick={() => {
+          term.reset();
+          invoke('term_input', { tabs: [tab.id], data: '\f' });
+        }}
+      >
+        {t('Reset the terminal')}
+      </button>
+      <hr />
+      <button
+        onclick={() => {
+          settings.highlight = !settings.highlight;
+          saveSettings();
+        }}
+      >
+        {settings.highlight ? t('Stop coloring errors and addresses') : t('Color errors and addresses')}
+      </button>
+      <button
+        onclick={() => (app.recording = app.recording === null ? '' : app.recording)}
+        disabled={app.recording !== null}
+      >
+        {t('Record what I type')}
+      </button>
+      {#if kind === 'Ssh'}<button onclick={() => (tab.files = true)}>{t('File manager')}</button>{/if}
+    </div>
+  {/if}
   {#if kind === 'Ssh' && !tab.node.Opt.noMonitor && tab.state === 'on'}<Monitor {tab} {visible} />{/if}
 </div>
 
@@ -322,6 +402,16 @@
     justify-items: center;
     gap: 14px;
     background: color-mix(in srgb, var(--side) 88%, transparent);
+  }
+  kbd {
+    margin-left: auto;
+    padding-left: 24px;
+    font: inherit;
+    font-size: 12px;
+    color: var(--dim);
+  }
+  .menu {
+    min-width: 250px;
   }
   p {
     max-width: 520px;

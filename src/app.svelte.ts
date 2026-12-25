@@ -16,7 +16,19 @@ export const defaults: Settings = {
   followFolder: false,
   snippets: [],
   openTabs: [],
-  sidebar: 265
+  sidebar: 265,
+  showHidden: true,
+  transferMax: 3,
+  transferLimit: 0,
+  keepTime: true,
+  transferRule: 'ask',
+  editor: '',
+  bookmarks: [],
+  lastLocal: '',
+  queueHeight: 190,
+  highlight: true,
+  toolbarText: true,
+  recent: []
 };
 
 export const app = $state({
@@ -59,7 +71,9 @@ const emptyOptions = (): Options => ({
   mute: false,
   tls: false,
   baud: 0,
-  cmd: []
+  cmd: [],
+  localDir: '',
+  remoteDir: ''
 });
 export function newNode(kind: Kind, over: Partial<Node> = {}): Node {
   return {
@@ -159,7 +173,10 @@ export async function withUser(node: Node, tab: string, suggestion: string): Pro
 export function openTab(node: Node, stored = true, state: Tab['state'] = 'connecting') {
   const id = crypto.randomUUID();
   app.tabs.push({ id, node, stored, state, restart: 0 });
-  if (state !== 'idle') show(id);
+  if (state !== 'idle') {
+    show(id);
+    if (stored) settings.recent = [node.Id, ...settings.recent.filter(x => x !== node.Id)].slice(0, 12);
+  }
   rememberTabs();
   return id;
 }
@@ -190,7 +207,7 @@ export async function closeTab(tab: Tab, ask = true) {
     return;
   const i = app.tabs.findIndex(x => x.id === tab.id);
   if (i < 0) return;
-  invoke('close_tab', { tab: tab.id });
+  invoke('close_tab', { tab: tab.id, keep: false });
   app.tabs.splice(i, 1);
   const pane = app.panes.indexOf(tab.id);
   const next = app.tabs[Math.min(i, app.tabs.length - 1)]?.id ?? '';
@@ -201,6 +218,12 @@ export async function closeTab(tab: Tab, ask = true) {
     if (id) show(id);
   }
   rememberTabs();
+}
+/** Connects a tab again. Unfinished transfers continue. */
+export async function reconnect(tab: Tab) {
+  await invoke('close_tab', { tab: tab.id, keep: true });
+  tab.restart++;
+  show(tab.id);
 }
 export function cycle(step: number) {
   const n = app.tabs.length;
@@ -223,6 +246,21 @@ export function type(tab: Tab, data: string) {
   if (tabs.length) invoke('term_input', { tabs, data });
 }
 
+// ---- Short messages that disappear on their own ----
+export const toasts = $state<{ id: number; text: string; bad: boolean }[]>([]);
+let toastId = 0;
+export function toast(text: string, bad = false) {
+  const id = ++toastId;
+  toasts.push({ id, text, bad });
+  setTimeout(
+    () => {
+      const i = toasts.findIndex(x => x.id === id);
+      if (i >= 0) toasts.splice(i, 1);
+    },
+    bad ? 9000 : 3500
+  );
+}
+
 // ---- Text helpers ----
 /** Lower case without accents, so "tai chinh" finds "Tài chính". */
 export const fold = (s: string) => s.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replace(/đ/g, 'd');
@@ -235,7 +273,9 @@ export const size = (n: number) =>
         ? `${(n / 1048576).toFixed(1)} MB`
         : `${(n / 1073741824).toFixed(2)} GB`;
 export const when = (s: number) =>
-  s ? new Date(s * 1000).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' }) : '';
+  s
+    ? new Date(s * 1000).toLocaleString(settings.language || undefined, { dateStyle: 'short', timeStyle: 'short' })
+    : '';
 /** Counts a component as an open dialog for as long as it is on screen. */
 export const asOverlay = () => {
   app.overlays++;
@@ -249,10 +289,11 @@ export const focused = (e: HTMLElement) => {
   });
 };
 /** Lets a separator resize something: `apply` gets the distance moved. */
-export function drag(e: PointerEvent, apply: (dx: number) => void) {
+export function drag(e: PointerEvent, apply: (dx: number, dy: number) => void) {
   const el = e.currentTarget as HTMLElement;
-  const x = e.clientX;
+  const x = e.clientX,
+    y = e.clientY;
   el.setPointerCapture(e.pointerId);
-  el.onpointermove = m => apply(m.clientX - x);
+  el.onpointermove = m => apply(m.clientX - x, m.clientY - y);
   el.onpointerup = () => (el.onpointermove = null);
 }

@@ -58,6 +58,9 @@ pub struct Opt {
     pub baud: u32,
     /// Local shell: program and arguments.
     pub cmd: Vec<String>,
+    /// Folders to open first in the file manager.
+    pub local_dir: String,
+    pub remote_dir: String,
 }
 
 fn new_id() -> String {

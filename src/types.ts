@@ -28,6 +28,9 @@ export interface Options {
   tls: boolean;
   baud: number;
   cmd: string[];
+  /** Folders to open first in the file manager. */
+  localDir: string;
+  remoteDir: string;
 }
 
 /** A session or a folder. Field names match `sessions.json`. */
@@ -55,6 +58,11 @@ export interface Tab {
   state: 'idle' | 'connecting' | 'on' | 'off';
   /** Incremented to ask the tab to reconnect. */
   restart: number;
+  /** An SSH tab can show the file manager instead of its terminal. */
+  files?: boolean;
+  /** Name and color given to this tab only. */
+  title?: string;
+  color?: string;
 }
 
 export interface Entry {
@@ -62,9 +70,57 @@ export interface Entry {
   path: string;
   dir: boolean;
   link: boolean;
+  hidden: boolean;
   size: number;
   modified: number;
   mode: number | null;
+}
+
+export interface Listing {
+  path: string;
+  parent: string | null;
+  entries: Entry[];
+}
+
+/** What to do when the target of a transfer exists. */
+export type Rule = 'ask' | 'replace' | 'newer' | 'resume' | 'rename' | 'skip';
+
+export interface Transfer {
+  id: number;
+  batch: number;
+  /** Tab ids. Empty means this computer. */
+  from: string;
+  to: string;
+  name: string;
+  source: string;
+  target: string;
+  size: number;
+  modified: number;
+  old: { size: number; modified: number } | null;
+  done: number;
+  state: 'waiting' | 'asking' | 'active' | 'done' | 'skipped' | 'stopped' | 'failed';
+  error: string;
+}
+
+export interface Change {
+  kind: 'new' | 'changed' | 'extra';
+  name: string;
+  source: string;
+  target_dir: string;
+  target: string;
+  dir: boolean;
+  size: number;
+  modified: number;
+  old_modified: number;
+}
+
+export interface Bookmark {
+  id: string;
+  /** Session the bookmark belongs to. */
+  session: string;
+  name: string;
+  local: string;
+  remote: string;
 }
 
 export interface Snippet {
@@ -88,6 +144,22 @@ export interface Settings {
   snippets: Snippet[];
   openTabs: string[];
   sidebar: number;
+  showHidden: boolean;
+  /** Files transferred at the same time. */
+  transferMax: number;
+  /** KB per second, 0 for no limit. */
+  transferLimit: number;
+  keepTime: boolean;
+  transferRule: Rule;
+  /** Program for "Edit in another program". Empty uses the default of the system. */
+  editor: string;
+  bookmarks: Bookmark[];
+  lastLocal: string;
+  queueHeight: number;
+  highlight: boolean;
+  toolbarText: boolean;
+  /** Ids of the sessions used last, newest first. */
+  recent: string[];
 }
 
 export const ports: Partial<Record<Kind, number>> = { Ssh: 22, Sftp: 22, Rdp: 3389, Ftp: 21, Vnc: 5900, Telnet: 23 };

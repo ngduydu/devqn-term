@@ -363,7 +363,9 @@ pub async fn shell(
 pub async fn sftp(h: &Handle<Verifier>) -> Result<SftpSession> {
     let ch = h.channel_open_session().await?;
     ch.request_subsystem(true, "sftp").await?;
-    Ok(SftpSession::new(ch.into_stream()).await?)
+    // The default of 10 seconds is too short for a slow line with a full queue of blocks
+    let cfg = russh_sftp::client::Config { request_timeout_secs: 60, ..Default::default() };
+    Ok(SftpSession::new_with_config(ch.into_stream(), cfg).await?)
 }
 
 /// Runs one command and returns its output, without a terminal.

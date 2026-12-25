@@ -4,6 +4,9 @@ DevQN Term is built with these libraries. Each keeps its own license; the source
 
 ## Interface
 
+- @codemirror/language: MIT
+- @codemirror/language-data: MIT
+- @codemirror/merge: MIT
 - @codemirror/state: MIT
 - @codemirror/theme-one-dark: MIT
 - @codemirror/view: MIT
@@ -76,9 +79,9 @@ noVNC is used unmodified under MPL-2.0: https://github.com/novnc/noVNC
 
 **ISC**: iso7816-tlv, libloading, rustls-webpki, untrusted
 
-**MIT**: async-dnssd, atk, atk-sys, bitvec, block2, bytes, cairo-rs, cairo-sys-rs, cargo_metadata, cfb, cfg_aliases, combine, crunchy, darling, darling_core, darling_macro, dashmap, data-encoding, derive_more, derive_more-impl, dlopen2, dlopen2_derive, dom_query, embed-resource, endi, fax, filedescriptor, funty, gdk, gdk-pixbuf, gdk-pixbuf-sys, gdk-sys, gdkwayland-sys, gdkx11, gdkx11-sys, generic-array, gio, gio-sys, glib, glib-macros, glib-sys, gobject-sys, gtk, gtk-sys, gtk3-macros, h2, http-body, http-body-util, hyper, hyper-util, ico, infer, is-docker, is-wsl, javascriptcore-rs, javascriptcore-rs-sys, lazy-regex, lazy-regex-proc_macros, libredox, memoffset, mio, new_debug_unreachable, nix, nom, objc-sys, objc2, objc2-app-kit, objc2-core-data, objc2-core-image, objc2-encode, objc2-foundation, objc2-metal, objc2-quartz-core, open, os_pipe, pango, pango-sys, phf, phf_codegen, phf_generator, phf_macros, phf_shared, plist, portable-pty, precomputed-hash, quick-xml, radium, redox_syscall, redox_users, rfd, schannel, schemars, schemars_derive, simd-adler32, slab, soup3, soup3-sys, spin, strsim, synstructure, tap, tauri-winres, tiff, tokio, tokio-macros, tokio-socks, tokio-tungstenite, tokio-util, tower, tower-http, tower-layer, tower-service, tracing, tracing-attributes, tracing-core, tree_magic_mini, try-lock, uds_windows, urlpattern, version-compare, vswhom, vswhom-sys, want, wayland-backend, wayland-client, wayland-protocols, wayland-protocols-wlr, wayland-scanner, wayland-sys, webkit2gtk, webkit2gtk-sys, webview2-com, webview2-com-macros, webview2-com-sys, winnow, winreg, wyz, x11, x11-dl, xdg-home, zbus, zbus_macros, zbus_names, zcheapstr, zmij, zvariant, zvariant_derive, zvariant_utils
+**MIT**: async-dnssd, atk, atk-sys, bitvec, block2, bytes, cairo-rs, cairo-sys-rs, cargo_metadata, cfb, cfg_aliases, combine, crunchy, darling, darling_core, darling_macro, dashmap, data-encoding, derive_more, derive_more-impl, dlopen2, dlopen2_derive, dom_query, embed-resource, endi, fax, filedescriptor, funty, gdk, gdk-pixbuf, gdk-pixbuf-sys, gdk-sys, gdkwayland-sys, gdkx11, gdkx11-sys, generic-array, gio, gio-sys, glib, glib-macros, glib-sys, gobject-sys, gtk, gtk-sys, gtk3-macros, h2, http-body, http-body-util, hyper, hyper-util, ico, infer, is-docker, is-wsl, javascriptcore-rs, javascriptcore-rs-sys, lazy-regex, lazy-regex-proc_macros, libredox, memoffset, mio, new_debug_unreachable, nix, nom, objc-sys, objc2, objc2-app-kit, objc2-core-data, objc2-core-image, objc2-encode, objc2-foundation, objc2-metal, objc2-quartz-core, open, os_pipe, pango, pango-sys, phf, phf_codegen, phf_generator, phf_macros, phf_shared, plist, portable-pty, precomputed-hash, quick-xml, radium, redox_syscall, redox_users, rfd, schannel, schemars, schemars_derive, simd-adler32, slab, soup3, soup3-sys, spin, strsim, synstructure, tap, tauri-winres, tiff, tokio, tokio-macros, tokio-socks, tokio-tungstenite, tokio-util, tower, tower-http, tower-layer, tower-service, tracing, tracing-attributes, tracing-core, trash, tree_magic_mini, try-lock, uds_windows, urlencoding, urlpattern, version-compare, vswhom, vswhom-sys, want, wayland-backend, wayland-client, wayland-protocols, wayland-protocols-wlr, wayland-scanner, wayland-sys, webkit2gtk, webkit2gtk-sys, webview2-com, webview2-com-macros, webview2-com-sys, winnow, winreg, wyz, x11, x11-dl, xdg-home, zbus, zbus_macros, zbus_names, zcheapstr, zmij, zvariant, zvariant_derive, zvariant_utils
 
-**MIT OR Unlicense**: aho-corasick, byteorder, byteorder-lite, jiff, jiff-core, jiff-static, memchr, same-file, walkdir, winapi-util
+**MIT OR Unlicense**: aho-corasick, byteorder, byteorder-lite, jiff, jiff-core, jiff-static, jiff-tzdb, jiff-tzdb-platform, memchr, same-file, walkdir, winapi-util
 
 **MPL-2.0**: cssparser, cssparser-macros, dtoa-short, option-ext, selectors, serialport
 

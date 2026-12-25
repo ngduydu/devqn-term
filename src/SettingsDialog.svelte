@@ -5,6 +5,7 @@
   import { app, saveSettings, settings, ui } from './app.svelte';
   import { languages, setLanguage, t } from './i18n.svelte';
   import { themes } from './themes';
+  import { setup } from './transfers.svelte';
 
   let { onclose }: { onclose: () => void } = $props();
   let folder = $state('');
@@ -29,7 +30,10 @@
   }
 </script>
 
-{#snippet check(label: string, key: 'copyOnSelect' | 'rightClickPaste' | 'confirmPaste' | 'restoreTabs')}
+{#snippet check(
+  label: string,
+  key: 'copyOnSelect' | 'rightClickPaste' | 'confirmPaste' | 'restoreTabs' | 'highlight' | 'toolbarText'
+)}
   <label class="check"><input type="checkbox" bind:checked={settings[key]} /> {label}</label>
 {/snippet}
 
@@ -68,9 +72,43 @@
       </label>
     </div>
     {@render check(t('Copy when text is selected'), 'copyOnSelect')}
-    {@render check(t('Paste with the right mouse button'), 'rightClickPaste')}
+    {@render check(t('Paste with the right mouse button (Ctrl+right-click opens the menu)'), 'rightClickPaste')}
     {@render check(t('Ask before pasting several lines'), 'confirmPaste')}
+    {@render check(t('Color errors and addresses'), 'highlight')}
     {@render check(t('Reopen the tabs from last time'), 'restoreTabs')}
+    {@render check(t('Show names under the toolbar icons'), 'toolbarText')}
+    <h3>{t('Files')}</h3>
+    <div class="row">
+      <label>
+        {t('When a file already exists')}<select bind:value={settings.transferRule}>
+          <option value="ask">{t('Ask')}</option>
+          <option value="replace">{t('Replace')}</option>
+          <option value="newer">{t('Replace if newer')}</option>
+          <option value="rename">{t('Keep both')}</option>
+          <option value="skip">{t('Skip')}</option>
+        </select>
+      </label>
+      <label>
+        {t('Files at the same time')}<input
+          type="number"
+          min="1"
+          max="10"
+          bind:value={settings.transferMax}
+          onchange={setup}
+        />
+      </label>
+    </div>
+    <label>
+      {t('Editor for server files')}<input
+        bind:value={settings.editor}
+        placeholder={t('Default program of the system')}
+        spellcheck="false"
+      />
+    </label>
+    <label class="check">
+      <input type="checkbox" bind:checked={settings.keepTime} onchange={setup} />
+      {t('Keep the modification time of files')}
+    </label>
     <div class="row"><button class="fit" onclick={exportAll}>{t('Export sessions')}</button></div>
     <p>{t('Data folder: {0}', folder)}</p>
   </div>
@@ -78,6 +116,11 @@
 </Modal>
 
 <style>
+  h3 {
+    font-size: 14px;
+    font-weight: 600;
+    margin: 8px 0 0;
+  }
   p {
     user-select: text;
     overflow-wrap: anywhere;

@@ -3,6 +3,7 @@ pub mod i18n;
 pub mod ask;
 #[cfg(windows)]
 pub mod axhost;
+pub mod edit;
 pub mod files;
 pub mod ftp;
 pub mod import;
@@ -13,6 +14,7 @@ pub mod rdpwin;
 pub mod ssh;
 pub mod store;
 pub mod term;
+pub mod transfer;
 pub mod trust;
 pub mod tunnel;
 pub mod vault;
@@ -20,7 +22,7 @@ pub mod x11;
 
 use anyhow::Context;
 use ask::{AskFn, AskKind, Asks, Reply, asker};
-use files::Fs;
+use files::{Entry, Fs, Listing};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -39,6 +41,7 @@ use tokio::{
     sync::mpsc,
 };
 use tokio_util::sync::CancellationToken;
+use transfer::{Pick, Queue};
 use trust::TrustStore;
 use tunnel::{Backward, Tunnel};
 
@@ -74,6 +77,7 @@ struct Core {
     /// Cancels tabs that are still connecting.
     opening: Mutex<HashMap<String, CancellationToken>>,
     jobs: Mutex<HashMap<String, CancellationToken>>,
+    queue: Arc<Queue>,
 }
 
 #[derive(Serialize)]
@@ -330,6 +334,7 @@ async fn open_terminal(
         .lock()
         .unwrap()
         .insert(tab.clone(), Terminal { tx, flow: flow.clone(), ssh: ssh.clone(), fs, tunnels, stop: stop.clone() });
+    c.queue.retry_tab(&tab);
     if let Some(s) = &ssh {
         *s.back.x11.lock().unwrap() = node.opt.x11;
         for t in node.opt.tunnels.iter().filter(|t| t.auto).cloned() {
@@ -476,8 +481,9 @@ fn term_ack(c: State<Core>, tab: String, n: usize) {
     }
 }
 
+/// With `keep`, the tab is about to reconnect and its transfers wait for it.
 #[tauri::command]
-fn close_tab(app: AppHandle, a: State<Asks>, c: State<Core>, tab: String) {
+fn close_tab(app: AppHandle, a: State<Asks>, c: State<Core>, tab: String, keep: bool) {
     let _ = &app;
     if let Some(t) = c.opening.lock().unwrap().remove(&tab) {
         t.cancel()
@@ -489,6 +495,9 @@ fn close_tab(app: AppHandle, a: State<Asks>, c: State<Core>, tab: String) {
             s.cancel()
         }
         t.stop.cancel();
+    }
+    if !keep {
+        c.queue.drop_tab(&tab);
     }
     c.relays.lock().unwrap().remove(&tab);
     if let Some(s) = c.screens.lock().unwrap().remove(&tab) {
@@ -616,6 +625,9 @@ async fn open_rdp(
         rdp::Event::Cursor(e) => {
             let _ = a.emit("screen", Screen { tab: t.clone(), event: e });
         }
+        rdp::Event::FullScreen => {
+            let _ = a.emit("screen", Screen { tab: t.clone(), event: "fullscreen" });
+        }
         rdp::Event::Closed(why) => {
             #[cfg(any(windows, target_os = "macos"))]
             {
@@ -678,13 +690,13 @@ fn rdp_place(app: AppHandle, tab: String, area: Area, show: bool, resize: bool) 
     let _ = (app, tab, area, show, resize);
 }
 #[tauri::command]
-fn rdp_native(app: AppHandle, tab: String, action: String) {
+fn rdp_focus(app: AppHandle, tab: String) {
     #[cfg(windows)]
     {
-        let _ = app.run_on_main_thread(move || if action == "full" { rdpwin::full(&tab) } else { rdpwin::focus(&tab) });
+        let _ = app.run_on_main_thread(move || rdpwin::focus(&tab));
     }
     #[cfg(not(windows))]
-    let _ = (app, tab, action);
+    let _ = (app, tab);
 }
 /// Opens the Windows Remote Desktop app. The password never goes on the command line; mstsc asks for it.
 #[tauri::command]
@@ -862,7 +874,11 @@ fn rdp_ack(c: State<Core>, tab: String) {
 }
 
 // ---- File ----
+/// The files of a tab. An empty id is this computer.
 async fn fs_of(c: &Core, tab: &str) -> R<Fs> {
+    if tab.is_empty() {
+        return Ok(Fs::Local);
+    }
     let (ssh, slot) = c
         .terminals
         .lock()
@@ -884,34 +900,16 @@ async fn fs_of(c: &Core, tab: &str) -> R<Fs> {
     Ok(f)
 }
 
-#[derive(Serialize)]
-struct Listing {
-    path: String,
-    entries: Vec<files::Entry>,
-}
 #[tauri::command]
 async fn fs_list(c: State<'_, Core>, tab: String, path: String) -> R<Listing> {
-    let s = fs_of(&c, &tab).await?;
-    let path = s.real(&path).await.map_err(text)?;
-    Ok(Listing { entries: s.list(&path).await.map_err(text)?, path })
+    fs_of(&c, &tab).await?.open(&path).await.map_err(text)
 }
 
-#[derive(Clone, Serialize)]
-struct Step {
-    job: String,
-    name: String,
-    done: u64,
-    total: u64,
-}
-
-async fn job<T>(app: &AppHandle, id: &str, f: impl AsyncFnOnce(&mut files::Progress<'_>) -> anyhow::Result<T>) -> R<T> {
-    let c = app.state::<Core>();
+/// Runs something that `cancel_job` can stop.
+async fn job<T>(c: &Core, id: &str, f: impl AsyncFnOnce(CancellationToken) -> anyhow::Result<T>) -> R<T> {
     let stop = CancellationToken::new();
     c.jobs.lock().unwrap().insert(id.into(), stop.clone());
-    let report = |name: &str, done, total| {
-        let _ = app.emit("progress", Step { job: id.into(), name: name.into(), done, total });
-    };
-    let r = f(&mut files::Progress::new(&report, stop)).await;
+    let r = f(stop).await;
     c.jobs.lock().unwrap().remove(id);
     r.map_err(text)
 }
@@ -922,62 +920,32 @@ fn cancel_job(c: State<Core>, job: String) {
     }
 }
 
-#[tauri::command]
-async fn fs_upload(
-    app: AppHandle,
-    c: State<'_, Core>,
-    tab: String,
-    id: String,
-    files: Vec<PathBuf>,
-    dir: String,
-) -> R<()> {
-    let s = fs_of(&c, &tab).await?;
-    job(&app, &id, async |p| {
-        for f in &files {
-            s.upload(f, &dir, p).await?
-        }
-        Ok(())
-    })
-    .await
+#[derive(Clone, Serialize)]
+struct Found {
+    job: String,
+    entries: Vec<Entry>,
 }
-
-#[derive(serde::Deserialize)]
-struct Pick {
-    path: String,
-    name: String,
-    dir: bool,
-}
-/// With `overwrite` = false, returns the names that already exist and downloads nothing.
+/// Searches a folder and everything below it. Results arrive as "found" events.
 #[tauri::command]
-async fn fs_download(
-    app: AppHandle,
-    c: State<'_, Core>,
-    tab: String,
-    id: String,
-    picks: Vec<Pick>,
-    to: PathBuf,
-    overwrite: bool,
-) -> R<Vec<String>> {
-    let plan: Vec<_> = picks
-        .into_iter()
-        .map(|p| {
-            let l = to.join(files::safe_name(&p.name));
-            (p, l)
-        })
-        .collect();
-    let same: Vec<String> = plan.iter().filter(|(_, l)| l.exists()).map(|(p, _)| p.name.clone()).collect();
-    if !overwrite && !same.is_empty() {
-        return Ok(same);
-    }
+async fn fs_find(app: AppHandle, c: State<'_, Core>, tab: String, id: String, dir: String, pattern: String) -> R<()> {
     let s = fs_of(&c, &tab).await?;
-    job(&app, &id, async |p| {
-        for (x, l) in &plan {
-            s.download(&x.path, x.dir, l, p).await?
-        }
-        Ok(())
-    })
-    .await?;
-    Ok(vec![])
+    let found = |entries| {
+        let _ = app.emit("found", Found { job: id.clone(), entries });
+    };
+    job(&c, &id, async |stop| files::find(&s, &dir, &pattern, &stop, found).await).await
+}
+/// What has to be copied to make `target` equal to `source`.
+#[tauri::command]
+async fn fs_compare(
+    c: State<'_, Core>,
+    id: String,
+    from: String,
+    to: String,
+    source: String,
+    target: String,
+) -> R<Vec<transfer::Change>> {
+    let (a, b) = (fs_of(&c, &from).await?, fs_of(&c, &to).await?);
+    job(&c, &id, async |stop| transfer::compare(&a, &source, &b, &target, &stop).await).await
 }
 #[tauri::command]
 async fn fs_delete(c: State<'_, Core>, tab: String, picks: Vec<Pick>) -> R<()> {
@@ -987,15 +955,22 @@ async fn fs_delete(c: State<'_, Core>, tab: String, picks: Vec<Pick>) -> R<()> {
     }
     Ok(())
 }
+/// Creates a folder and returns its path.
 #[tauri::command]
-async fn fs_mkdir(c: State<'_, Core>, tab: String, path: String) -> R<()> {
-    fs_of(&c, &tab).await?.mkdir(&path).await.map_err(text)
-}
-#[tauri::command]
-async fn fs_rename(c: State<'_, Core>, tab: String, from: String, to: String) -> R<()> {
+async fn fs_mkdir(c: State<'_, Core>, tab: String, dir: String, name: String) -> R<String> {
     let s = fs_of(&c, &tab).await?;
-    if s.exists(&to).await.map_err(text)? {
-        return Err(t!("That name already exists on the server."));
+    let p = s.join(&dir, &name);
+    s.mkdir(&p).await.map_err(text)?;
+    Ok(p)
+}
+/// Renames or moves something into `dir`.
+#[tauri::command]
+async fn fs_rename(c: State<'_, Core>, tab: String, from: String, dir: String, name: String) -> R<()> {
+    let s = fs_of(&c, &tab).await?;
+    let to = s.join(&dir, &name);
+    // Changing only upper and lower case is the same file on Windows and macOS
+    if to.to_lowercase() != from.to_lowercase() && s.exists(&to).await.map_err(text)? {
+        return Err(t!("{0} already exists.", name));
     }
     s.rename(&from, &to).await.map_err(text)
 }
@@ -1007,10 +982,69 @@ async fn fs_read(c: State<'_, Core>, tab: String, path: String) -> R<Response> {
 async fn fs_write(c: State<'_, Core>, tab: String, path: String, content: String) -> R<()> {
     fs_of(&c, &tab).await?.write_text(&path, &content).await.map_err(text)
 }
-
+/// `files` and `dirs` also change what is inside the picked folders.
 #[tauri::command]
-async fn fs_chmod(c: State<'_, Core>, tab: String, path: String, mode: u32) -> R<()> {
-    fs_of(&c, &tab).await?.chmod(&path, mode & 0o7777).await.map_err(text)
+async fn fs_chmod(c: State<'_, Core>, tab: String, picks: Vec<Pick>, mode: u32, files: bool, dirs: bool) -> R<()> {
+    let (s, mode) = (fs_of(&c, &tab).await?, mode & 0o7777);
+    for p in picks {
+        if p.dir && (files || dirs) {
+            s.chmod_all(&p.path, mode, files, dirs).await.map_err(text)?
+        }
+        // "Files only" leaves the folder itself alone, or it could no longer be opened
+        if !(p.dir && files && !dirs) {
+            s.chmod(&p.path, mode).await.map_err(text)?
+        }
+    }
+    Ok(())
+}
+#[tauri::command(async)]
+fn open_local(path: String) -> R<()> {
+    tauri_plugin_opener::open_path(path, None::<&str>).map_err(text)
+}
+#[tauri::command(async)]
+fn reveal_local(path: String) -> R<()> {
+    tauri_plugin_opener::reveal_item_in_dir(path).map_err(text)
+}
+/// Opens a server file in a program of this computer and uploads it again whenever it is saved.
+#[tauri::command]
+async fn edit_outside(app: AppHandle, c: State<'_, Core>, tab: String, path: String, editor: String) -> R<()> {
+    let s = fs_of(&c, &tab).await?;
+    edit::open(app, c.dir.join("edit"), tab, s, path, editor).await.map_err(text)
+}
+
+// ---- Transfers. An empty tab id is this computer ----
+#[tauri::command]
+async fn transfer_add(
+    c: State<'_, Core>,
+    from: String,
+    to: String,
+    picks: Vec<Pick>,
+    dir: String,
+    rule: transfer::Rule,
+) -> R<usize> {
+    c.queue.add(&from, &to, picks, &dir, rule).await.map_err(text)
+}
+#[tauri::command]
+async fn transfer_do(c: State<'_, Core>, action: String, ids: Vec<u64>) -> R<()> {
+    match action.as_str() {
+        "stop" => c.queue.stop(&ids),
+        "start" => c.queue.start(&ids),
+        "remove" => c.queue.remove(&ids).await,
+        "pause" => c.queue.pause(true),
+        _ => c.queue.pause(false),
+    }
+    Ok(())
+}
+#[tauri::command]
+async fn transfer_resolve(c: State<'_, Core>, ids: Vec<u64>, rule: transfer::Rule) -> R<()> {
+    c.queue.resolve(&ids, rule);
+    Ok(())
+}
+/// `limit` is in KB per second, 0 for none.
+#[tauri::command]
+async fn transfer_setup(c: State<'_, Core>, max: usize, limit: u64, keep_time: bool) -> R<()> {
+    c.queue.configure(max, limit * 1024, keep_time);
+    Ok(())
 }
 
 /// Uses a "data" folder next to the executable if there is one (portable mode).
@@ -1021,7 +1055,15 @@ fn data_dir() -> PathBuf {
 
 pub fn run() {
     let dir = data_dir();
+    edit::clean(&dir.join("edit"));
+    let handle: Arc<std::sync::OnceLock<AppHandle>> = Arc::default();
+    let h = handle.clone();
+    let connect: transfer::Connect = Arc::new(move |tab| {
+        let app = h.get().cloned();
+        Box::pin(async move { fs_of(&app?.state::<Core>(), &tab).await.ok() })
+    });
     let core = Core {
+        queue: Queue::new(connect),
         store: Mutex::new(Store::new(&dir)),
         trust: Arc::new(TrustStore::new(&dir)),
         terminals: Default::default(),
@@ -1037,6 +1079,19 @@ pub fn run() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .manage(core)
         .manage(Asks::default())
+        .setup(move |app| {
+            let app = app.handle().clone();
+            let _ = handle.set(app.clone());
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                    if let Some(u) = app.state::<Core>().queue.changes() {
+                        let _ = app.emit("transfers", u);
+                    }
+                }
+            });
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             load_sessions,
             save_sessions,
@@ -1056,7 +1111,7 @@ pub fn run() {
             ssh_stats,
             ssh_cwd,
             rdp_place,
-            rdp_native,
+            rdp_focus,
             open_mstsc,
             open_vnc,
             vnc_send,
@@ -1081,15 +1136,22 @@ pub fn run() {
             rdp_resize,
             rdp_ack,
             fs_list,
-            fs_upload,
-            fs_download,
+            fs_find,
+            fs_compare,
             fs_delete,
             fs_mkdir,
             fs_rename,
             fs_read,
             fs_write,
             fs_chmod,
-            cancel_job
+            cancel_job,
+            open_local,
+            reveal_local,
+            edit_outside,
+            transfer_add,
+            transfer_do,
+            transfer_resolve,
+            transfer_setup
         ])
         .run(tauri::generate_context!())
         .expect("could not start DevQN Term");

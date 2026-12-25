@@ -3,8 +3,7 @@
 //! DQT_AGENT=1 to sign in with the running SSH agent.
 use devqn_term::{
     ask::{AskFn, AskKind, Reply},
-    files::{self, Progress},
-    rdp,
+    files, rdp,
     ssh::{self, Target},
     term::{Flow, TermCmd},
     trust::TrustStore,
@@ -102,30 +101,9 @@ async fn ssh_shell_sftp_and_host_key() {
     std::fs::create_dir(src.path().join("tệp")).unwrap();
     std::fs::write(src.path().join("tệp/ảnh.bin"), &data).unwrap();
     let r = remote.path().to_str().unwrap();
-    let quiet = |_: &str, _: u64, _: u64| {};
-    let t0 = std::time::Instant::now();
-    s.upload(&src.path().join("tệp"), r, &mut Progress::new(&quiet, CancellationToken::new())).await.unwrap();
-    let up = t0.elapsed();
-    s.download(
-        &format!("{r}/tệp"),
-        true,
-        &back.path().join("về"),
-        &mut Progress::new(&quiet, CancellationToken::new()),
-    )
-    .await
-    .unwrap();
-    eprintln!("20 MB up {up:?}, down {:?}", t0.elapsed() - up);
-    assert!(std::fs::read(back.path().join("về/ảnh.bin")).unwrap() == data);
-    // Stopping halfway leaves no partial file
-    let stop = CancellationToken::new();
-    let s2 = stop.clone();
-    let cut = move |_: &str, _: u64, _: u64| s2.cancel();
-    assert!(
-        s.download(&format!("{r}/tệp/ảnh.bin"), false, &back.path().join("dở"), &mut Progress::new(&cut, stop))
-            .await
-            .is_err()
-    );
-    assert_eq!(std::fs::read_dir(back.path()).unwrap().count(), 1);
+    std::fs::create_dir(back.path().join("về")).unwrap();
+    round_trip(&s, &src.path().join("tệp"), r, &back.path().join("về")).await;
+    assert!(std::fs::read(back.path().join("về/tệp/ảnh.bin")).unwrap() == data);
     // Editing keeps the permissions
     let f = format!("{r}/a.sh");
     std::fs::write(&f, "cũ dài hơn").unwrap();
@@ -140,7 +118,7 @@ async fn ssh_shell_sftp_and_host_key() {
         .status()
         .unwrap();
     s.remove(&format!("{r}/tệp"), true).await.unwrap();
-    assert!(!Path::new(&format!("{r}/tệp")).exists() && back.path().join("về/ảnh.bin").exists());
+    assert!(!Path::new(&format!("{r}/tệp")).exists() && back.path().join("về/tệp/ảnh.bin").exists());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -321,6 +299,45 @@ async fn shell_folder_and_startup_command() {
     assert_eq!(ssh::exec(&h, ssh::CWD).await.unwrap().trim(), "/usr/share");
 }
 
+/// Uploads a folder, copies it on the server, downloads it, and interrupts every step once.
+async fn round_trip(server: &files::Fs, src: &Path, remote: &str, back: &Path) {
+    use devqn_term::transfer::{Pick, Queue, Rule, State};
+    let s = server.clone();
+    let q = Queue::new(Arc::new(move |_| {
+        let s = s.clone();
+        Box::pin(async move { Some(s) })
+    }));
+    let name = src.file_name().unwrap().to_str().unwrap().to_string();
+    let copy = files::join(remote, "copy");
+    server.mkdir(&copy).await.unwrap();
+    for (from, to, path, dir) in [
+        ("", "s", src.to_str().unwrap().to_string(), remote),
+        ("s", "s", files::join(remote, &name), &copy),
+        ("s", "", files::join(&copy, &name), back.to_str().unwrap()),
+    ] {
+        let t = std::time::Instant::now();
+        q.configure(3, 12_000_000, true);
+        q.add(from, to, vec![Pick { path, name: name.clone(), dir: true, to: None }], dir, Rule::Ask).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        q.pause(true);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        q.configure(3, 0, true);
+        q.pause(false);
+        let mut all = std::collections::HashMap::new();
+        for _ in 0..400 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let Some(u) = q.changes() else { continue };
+            all.extend(u.items.into_iter().map(|i| (i.id, i)));
+            if all.values().all(|i| matches!(i.state, State::Done | State::Failed)) {
+                break;
+            }
+        }
+        assert!(!all.is_empty() && all.values().all(|i| i.state == State::Done), "{all:#?}");
+        eprintln!("{from:?} to {to:?}: {:?}", t.elapsed());
+    }
+    server.remove(&copy, true).await.unwrap();
+}
+
 /// DQT_FTP=user:password@host:port, with a writable home. Set DQT_FTPS=1 for explicit TLS.
 #[tokio::test(flavor = "multi_thread")]
 async fn ftp_round_trip() {
@@ -343,32 +360,22 @@ async fn ftp_round_trip() {
         Ftp::open(l.clone(), trust, asker(None, true, n.clone())).await.unwrap(),
     )));
     assert_eq!(n.load(Ordering::SeqCst), l.tls as usize);
-    let quiet = |_: &str, _: u64, _: u64| {};
     let home = f.real(".").await.unwrap();
     let src = d.path().join("gốc");
     std::fs::create_dir_all(src.join("sub")).unwrap();
-    let data: Vec<u8> = (0..3_000_000u32).map(|i| (i.wrapping_mul(2654435761) >> 24) as u8).collect();
+    let data: Vec<u8> = (0..8_000_000u32).map(|i| (i.wrapping_mul(2654435761) >> 24) as u8).collect();
     std::fs::write(src.join("sub/a b.bin"), &data).unwrap();
     std::fs::write(src.join("t.txt"), "chào").unwrap();
-    f.upload(&src, &home, &mut Progress::new(&quiet, CancellationToken::new())).await.unwrap();
+    std::fs::create_dir(d.path().join("back")).unwrap();
+    round_trip(&f, &src, &home, &d.path().join("back")).await;
     let up = files::join(&home, "gốc");
     let list = f.list(&up).await.unwrap();
     assert_eq!(list.iter().map(|e| (e.name.as_str(), e.dir)).collect::<Vec<_>>(), [("sub", true), ("t.txt", false)]);
     assert_eq!(f.read_text(&format!("{up}/t.txt")).await.unwrap(), "chào");
     f.write_text(&format!("{up}/t.txt"), "mới").await.unwrap();
     f.rename(&format!("{up}/t.txt"), &format!("{up}/u.txt")).await.unwrap();
-    // A cancelled transfer must not break the next one
-    let stop = CancellationToken::new();
-    let s2 = stop.clone();
-    let cut = move |_: &str, _: u64, _: u64| s2.cancel();
-    assert!(
-        f.download(&format!("{up}/sub/a b.bin"), false, &d.path().join("cut"), &mut Progress::new(&cut, stop))
-            .await
-            .is_err()
-    );
-    f.download(&up, true, &d.path().join("back"), &mut Progress::new(&quiet, CancellationToken::new())).await.unwrap();
-    assert!(std::fs::read(d.path().join("back/sub/a b.bin")).unwrap() == data);
-    assert_eq!(std::fs::read_to_string(d.path().join("back/u.txt")).unwrap(), "mới");
+    assert!(std::fs::read(d.path().join("back/gốc/sub/a b.bin")).unwrap() == data);
+    assert_eq!(std::fs::read_to_string(d.path().join("back/gốc/t.txt")).unwrap(), "chào");
     f.remove(&up, true).await.unwrap();
     assert!(!f.exists(&up).await.unwrap());
 }
