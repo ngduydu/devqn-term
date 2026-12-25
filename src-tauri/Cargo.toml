@@ -1,6 +1,6 @@
 [package]
 name = "devqn-term"
-version = "1.6.0"
+version = "1.6.1"
 description = "SSH, RDP, SFTP, VNC and more in one window"
 authors = ["DEVQN"]
 license = "MIT"

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.1
+
+- F4 on a server file opens the editor chosen in Settings. Without one it opens the built-in editor, as before
+
 ## 1.6.0
 
 - FTP works on networks with several internet lines, where every connection may leave with another address. Refused or
