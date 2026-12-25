@@ -4,7 +4,7 @@ dist-web/
 src-tauri/target/
 src-tauri/gen/
 
-# Dữ liệu cá nhân: không bao giờ đưa lên git
+# Personal data: never commit it
 /data/
 sessions.json*
 trusted.json

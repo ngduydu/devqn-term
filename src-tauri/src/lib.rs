@@ -1,42 +1,86 @@
+#[macro_use]
+pub mod i18n;
 pub mod ask;
+#[cfg(windows)]
+pub mod axhost;
 pub mod files;
-pub mod moba;
+pub mod ftp;
+pub mod import;
+pub mod net;
 pub mod rdp;
+#[cfg(windows)]
+pub mod rdpwin;
 pub mod ssh;
 pub mod store;
 pub mod term;
 pub mod trust;
+pub mod tunnel;
 pub mod vault;
+pub mod x11;
 
-use std::{collections::HashMap, path::PathBuf, sync::{Arc, Mutex}};
-use ask::{Asks, AskKind, Reply, asker};
-use russh_sftp::client::SftpSession;
-use serde::Serialize;
-use store::{Node, Store};
-use tauri::{AppHandle, Emitter, Manager, State, ipc::{Channel, InvokeResponseBody, Response}};
+use anyhow::Context;
+use ask::{AskFn, AskKind, Asks, Reply, asker};
+use files::Fs;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashMap,
+    io::Write,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
+use store::{Kind, Node, Store};
+use tauri::{
+    AppHandle, Emitter, Manager, State,
+    ipc::{Channel, InvokeBody, InvokeResponseBody, Request, Response},
+};
 use term::{Flow, TermCmd};
-use tokio::sync::mpsc;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    sync::mpsc,
+};
 use tokio_util::sync::CancellationToken;
 use trust::TrustStore;
+use tunnel::{Backward, Tunnel};
 
 type R<T> = Result<T, String>;
-fn text(e: impl Into<anyhow::Error>) -> String { format!("{:#}", e.into()) }
+fn text(e: impl Into<anyhow::Error>) -> String {
+    format!("{:#}", e.into())
+}
 
-struct Terminal { tx: mpsc::UnboundedSender<TermCmd>, flow: Flow, ssh: Option<Ssh>, stop: CancellationToken }
-struct Ssh { handle: Arc<russh::client::Handle<ssh::Verifier>>, sftp: Arc<tokio::sync::Mutex<Option<Arc<SftpSession>>>> }
+type Handle = russh::client::Handle<ssh::Verifier>;
+
+/// A tab with a terminal, files, or both.
+struct Terminal {
+    tx: mpsc::UnboundedSender<TermCmd>,
+    flow: Flow,
+    ssh: Option<Ssh>,
+    fs: Arc<tokio::sync::Mutex<Option<Fs>>>,
+    tunnels: Arc<Mutex<HashMap<String, CancellationToken>>>,
+    stop: CancellationToken,
+}
+#[derive(Clone)]
+struct Ssh {
+    handle: Arc<Handle>,
+    back: Arc<Backward>,
+}
 
 struct Core {
+    dir: PathBuf,
+    relays: Mutex<HashMap<String, mpsc::UnboundedSender<Vec<u8>>>>,
     store: Mutex<Store>,
     trust: Arc<TrustStore>,
     terminals: Mutex<HashMap<String, Terminal>>,
     screens: Mutex<HashMap<String, rdp::Session>>,
-    /// Hủy tab đang kết nối dở.
+    /// Cancels tabs that are still connecting.
     opening: Mutex<HashMap<String, CancellationToken>>,
     jobs: Mutex<HashMap<String, CancellationToken>>,
 }
 
 #[derive(Serialize)]
-struct Loaded { sessions: Vec<Node>, from_backup: bool }
+struct Loaded {
+    sessions: Vec<Node>,
+    from_backup: bool,
+}
 
 #[tauri::command]
 fn load_sessions(c: State<Core>) -> R<Loaded> {
@@ -44,128 +88,453 @@ fn load_sessions(c: State<Core>) -> R<Loaded> {
     Ok(Loaded { sessions, from_backup })
 }
 #[tauri::command]
-fn save_sessions(c: State<Core>, sessions: Vec<Node>) -> R<()> { c.store.lock().unwrap().save(sessions).map_err(text) }
+fn save_sessions(c: State<Core>, sessions: Vec<Node>) -> R<()> {
+    c.store.lock().unwrap().save(sessions).map_err(text)
+}
 
-#[tauri::command]
-fn find_moba() -> Option<moba::Candidate> {
-    let dirs: Vec<PathBuf> = [dirs::config_dir(), dirs::document_dir()].into_iter().flatten().map(|d| d.join("MobaXterm")).collect();
-    moba::find(&dirs)
+/// Session lists of other programs found on this computer.
+#[tauri::command(async)]
+fn find_imports() -> Vec<import::Source> {
+    import::scan()
 }
 #[derive(Serialize)]
-struct Merged { sessions: Vec<Node>, added: usize, existing: usize, skipped: usize }
-#[tauri::command]
-fn import_moba(path: PathBuf, mut sessions: Vec<Node>) -> R<Merged> {
-    let i = moba::import_file(&path).map_err(text)?;
-    if i.count == 0 { return Err("Không tìm thấy phiên SSH hay RDP nào trong file này.".into()) }
+struct Merged {
+    sessions: Vec<Node>,
+    added: usize,
+    existing: usize,
+    skipped: usize,
+}
+#[tauri::command(async)]
+fn import_sessions(source: String, mut sessions: Vec<Node>) -> R<Merged> {
+    let i = import::load(&source).map_err(text)?;
+    if i.count == 0 {
+        return Err(t!("No sessions were found in this file."));
+    }
     let (added, existing) = store::merge(&mut sessions, i.nodes);
     Ok(Merged { sessions, added, existing, skipped: i.skipped })
 }
 
 #[tauri::command(async)]
-fn has_password(id: String) -> bool { vault::get(&id).is_some() }
+fn has_password(id: String) -> bool {
+    vault::get(&id).is_some()
+}
 #[tauri::command(async)]
-fn set_password(id: String, password: String) -> R<()> { vault::set(&id, &password) }
+fn set_password(id: String, password: String) -> R<()> {
+    vault::set(&id, &password)
+}
 #[tauri::command(async)]
-fn delete_password(id: String) -> R<()> { vault::delete(&id) }
+fn delete_password(id: String) -> R<()> {
+    vault::delete(&id)
+}
 
 #[tauri::command(async)]
-fn copy_password(from: String, to: String) -> R<()> { vault::get(&from).map_or(Ok(()), |p| vault::set(&to, &p)) }
+fn copy_password(from: String, to: String) -> R<()> {
+    vault::get(&from).map_or(Ok(()), |p| vault::set(&to, &p))
+}
 
 #[tauri::command]
-fn answer(a: State<Asks>, id: u64, reply: Option<Reply>) { a.answer(id, reply) }
+fn answer(a: State<Asks>, id: u64, reply: Option<Reply>) {
+    a.answer(id, reply)
+}
 
 #[derive(Clone, Serialize)]
-struct Closed { tab: String, reason: String }
-fn closed(app: &AppHandle, tab: &str, reason: String) { let _ = app.emit("closed", Closed { tab: tab.into(), reason }); }
+struct Closed {
+    tab: String,
+    reason: String,
+    /** The connection dropped, as opposed to a normal end. */
+    lost: bool,
+}
+fn closed(app: &AppHandle, tab: &str, reason: String, lost: bool) {
+    let _ = app.emit("closed", Closed { tab: tab.into(), reason, lost });
+}
+
+/// Walks through the jump hosts and returns the last one.
+async fn hops(app: &AppHandle, c: &Core, tab: &str, via: Vec<Node>) -> anyhow::Result<Option<Arc<Handle>>> {
+    let mut last: Option<Arc<Handle>> = None;
+    for n in via {
+        let r = login(app, c, tab, &n, true, last.as_deref()).await.with_context(|| t!("Jump host {0}", n.name))?;
+        if let Some(p) = last.take() {
+            keep(r.handle.clone(), p)
+        }
+        last = Some(r.handle);
+    }
+    Ok(last)
+}
+/// Keeps the parent session alive until the child closes.
+fn keep(child: Arc<Handle>, parent: Arc<Handle>) {
+    let w = Arc::downgrade(&child);
+    tokio::spawn(async move {
+        while w.upgrade().is_some_and(|h| !h.is_closed()) {
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await
+        }
+        drop(parent)
+    });
+}
+
+async fn saved(id: &str) -> Option<String> {
+    let id = id.to_string();
+    tokio::task::spawn_blocking(move || vault::get(&id)).await.ok().flatten()
+}
+async fn remember(app: &AppHandle, id: &str, p: String) {
+    let id = id.to_string();
+    if let Ok(Err(e)) = tokio::task::spawn_blocking(move || vault::set(&id, &p)).await {
+        let _ = app.emit("notice", e);
+    }
+}
+
+async fn login(
+    app: &AppHandle,
+    c: &Core,
+    tab: &str,
+    n: &Node,
+    stored: bool,
+    via: Option<&Handle>,
+) -> anyhow::Result<Ssh> {
+    let target = ssh::Target { host: n.host.clone(), port: n.port, user: n.user.clone(), key_path: n.key_path.clone() };
+    let pass = if stored { saved(&n.id).await } else { None };
+    let r = ssh::connect(&target, pass, stored, c.trust.clone(), asker(app, tab), via).await?;
+    if let Some(p) = r.save {
+        remember(app, &n.id, p).await
+    }
+    Ok(Ssh { handle: Arc::new(r.handle), back: r.back })
+}
+
+/// The saved password, or asks the user.
+async fn password(
+    app: &AppHandle,
+    ask_fn: &AskFn,
+    n: &Node,
+    title: &str,
+    stored: bool,
+    retry: bool,
+) -> anyhow::Result<String> {
+    if stored
+        && !retry
+        && let Some(p) = saved(&n.id).await
+    {
+        return Ok(p);
+    }
+    let r = ask::ask(ask_fn, AskKind::Password, title, format!("{}@{}", n.user, n.host), stored)
+        .await
+        .context(t!("Cancelled."))?;
+    if r.save {
+        remember(app, &n.id, r.text.clone()).await
+    }
+    Ok(r.text)
+}
 
 fn begin(c: &Core, tab: &str) -> CancellationToken {
     let t = CancellationToken::new();
-    if let Some(old) = c.opening.lock().unwrap().insert(tab.into(), t.clone()) { old.cancel() }
+    if let Some(old) = c.opening.lock().unwrap().insert(tab.into(), t.clone()) {
+        old.cancel()
+    }
     t
 }
 
-fn sink(out: Channel<InvokeResponseBody>) -> Arc<dyn Fn(Vec<u8>) + Send + Sync> { Arc::new(move |d| { let _ = out.send(InvokeResponseBody::Raw(d)); }) }
+fn sink(out: Channel<InvokeResponseBody>) -> Arc<dyn Fn(Vec<u8>) + Send + Sync> {
+    Arc::new(move |d| {
+        let _ = out.send(InvokeResponseBody::Raw(d));
+    })
+}
 
-/// Mở terminal. Có `node` là SSH, không có là shell trên máy này. Lệnh trả về khi đã kết nối xong.
+/// Writes everything the terminal receives to a file.
+fn with_log(
+    dir: &std::path::Path,
+    name: &str,
+    out: Arc<dyn Fn(Vec<u8>) + Send + Sync>,
+) -> anyhow::Result<Arc<dyn Fn(Vec<u8>) + Send + Sync>> {
+    let dir = dir.join("logs");
+    std::fs::create_dir_all(&dir)?;
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();
+    let f = Mutex::new(
+        std::fs::File::options()
+            .create(true)
+            .append(true)
+            .open(dir.join(format!("{}-{secs}.log", files::safe_name(name))))?,
+    );
+    Ok(Arc::new(move |d: Vec<u8>| {
+        let _ = f.lock().unwrap().write_all(&d);
+        out(d)
+    }))
+}
+
+/// Opens a terminal or file session, depending on the kind of `node`. Returns once connected.
 #[tauri::command]
-async fn open_terminal(app: AppHandle, c: State<'_, Core>, tab: String, node: Option<Node>, stored: bool, cols: u16, rows: u16, out: Channel<InvokeResponseBody>) -> R<()> {
+#[allow(clippy::too_many_arguments)]
+async fn open_terminal(
+    app: AppHandle,
+    c: State<'_, Core>,
+    tab: String,
+    node: Node,
+    via: Vec<Node>,
+    stored: bool,
+    cols: u16,
+    rows: u16,
+    out: Channel<InvokeResponseBody>,
+) -> R<()> {
     let stop = begin(&c, &tab);
     let (tx, rx) = mpsc::unbounded_channel();
-    let flow = Flow::new(sink(out));
-    let ssh = match &node {
-        None => None,
-        Some(n) => {
-            let id = n.id.clone();
-            let saved = if stored { tokio::task::spawn_blocking(move || vault::get(&id)).await.ok().flatten() } else { None };
-            let target = ssh::Target { host: n.host.clone(), port: n.port, user: n.user.clone(), key_path: n.key_path.clone() };
-            let r = tokio::select! {
-                r = ssh::connect(&target, saved, stored, c.trust.clone(), asker(&app, &tab)) => r.map_err(text)?,
-                _ = stop.cancelled() => return Err("Đã hủy.".into()),
-            };
-            if let Some(p) = r.save {
-                let id = n.id.clone();
-                if let Ok(Err(e)) = tokio::task::spawn_blocking(move || vault::set(&id, &p)).await { let _ = app.emit("notice", e); }
+    let mut sinked = sink(out);
+    if node.opt.log {
+        sinked = with_log(&c.dir, &node.name, sinked).map_err(text)?
+    }
+    let flow = Flow::new(sinked);
+    let fs: Arc<tokio::sync::Mutex<Option<Fs>>> = Default::default();
+    let work = async {
+        let hop = hops(&app, &c, &tab, via).await?;
+        let mut stream = None;
+        let ssh = match node.kind {
+            Kind::Ssh | Kind::Sftp => {
+                if node.opt.x11
+                    && let Err(e) = x11::ensure(c.dir.clone()).await
+                {
+                    let _ = app.emit("notice", format!("X11: {e:#}"));
+                }
+                let s = login(&app, &c, &tab, &node, stored, hop.as_deref()).await?;
+                if let Some(h) = hop {
+                    keep(s.handle.clone(), h)
+                }
+                Some(s)
             }
-            Some(Ssh { handle: Arc::new(r.handle), sftp: Default::default() })
-        }
+            Kind::Telnet => {
+                stream = Some((ssh::dial_via(hop.as_deref(), &node.host, node.port).await?, hop));
+                None
+            }
+            Kind::Ftp => {
+                let a = asker(&app, &tab);
+                let anon = node.user.eq_ignore_ascii_case("anonymous");
+                let p = if anon {
+                    "guest".into()
+                } else {
+                    password(&app, &a, &node, &t!("Enter the FTP password"), stored, false).await?
+                };
+                let l = ftp::Login {
+                    host: node.host.clone(),
+                    port: node.port,
+                    user: node.user.clone(),
+                    password: p,
+                    tls: node.opt.tls,
+                };
+                *fs.lock().await =
+                    Some(Fs::Ftp(Arc::new(tokio::sync::Mutex::new(ftp::Ftp::open(l, c.trust.clone(), a).await?))));
+                None
+            }
+            _ => None,
+        };
+        anyhow::Ok((ssh, stream))
     };
-    let handle = ssh.as_ref().map(|s| s.handle.clone());
-    c.terminals.lock().unwrap().insert(tab.clone(), Terminal { tx, flow: flow.clone(), ssh, stop: stop.clone() });
+    let (ssh, stream) =
+        tokio::select! { r = work => r.map_err(text)?, _ = stop.cancelled() => return Err(t!("Cancelled.")) };
+    let tunnels = Arc::default();
+    c.terminals
+        .lock()
+        .unwrap()
+        .insert(tab.clone(), Terminal { tx, flow: flow.clone(), ssh: ssh.clone(), fs, tunnels, stop: stop.clone() });
+    if let Some(s) = &ssh {
+        *s.back.x11.lock().unwrap() = node.opt.x11;
+        for t in node.opt.tunnels.iter().filter(|t| t.auto).cloned() {
+            let what = t.port;
+            if let Err(e) = tunnel_start(app.clone(), app.state(), tab.clone(), t).await {
+                let _ = app.emit("notice", format!("Tunnel port {what}: {e}"));
+            }
+        }
+    }
     tokio::spawn(async move {
-        let run = async { match handle { Some(h) => ssh::shell(&h, cols, rows, rx, flow).await, None => term::local(cols, rows, rx, flow).await } };
+        let mut rx = rx;
+        let probe = ssh.as_ref().map(|s| s.handle.clone());
+        let run = async {
+            match (node.kind, ssh, stream) {
+                (Kind::Ssh, Some(s), _) => {
+                    ssh::shell(&s.handle, node.opt.x11.then(x11::cookie), &node.opt.startup, cols, rows, rx, flow).await
+                }
+                (Kind::Sftp, Some(s), _) => {
+                    while !s.handle.is_closed() {
+                        tokio::select! { x = rx.recv() => if matches!(x, None | Some(TermCmd::Close)) { break }, _ = tokio::time::sleep(std::time::Duration::from_secs(2)) => {} }
+                    }
+                    Ok(())
+                }
+                (Kind::Ftp, ..) => {
+                    while !matches!(rx.recv().await, None | Some(TermCmd::Close)) {}
+                    Ok(())
+                }
+                (Kind::Telnet, _, Some((s, _hop))) => net::telnet(s, cols, rows, rx, flow).await,
+                (Kind::Serial, ..) => term::serial(node.host, node.opt.baud, rx, flow).await,
+                _ => term::local(node.opt.cmd, cols, rows, rx, flow).await,
+            }
+        };
         let r = tokio::select! { r = run => r, _ = stop.cancelled() => return };
-        app.state::<Core>().terminals.lock().unwrap().remove(&tab);
-        closed(&app, &tab, r.map_or_else(|e| format!("Mất kết nối: {e:#}"), |_| "Phiên đã kết thúc.".into()));
+        // An SSH shell that simply exits leaves the connection open
+        let clean = probe.is_none_or(|h| !h.is_closed());
+        if let Some(t) = app.state::<Core>().terminals.lock().unwrap().remove(&tab) {
+            for (_, s) in t.tunnels.lock().unwrap().drain() {
+                s.cancel()
+            }
+        }
+        let lost = r.is_err() || !clean;
+        closed(
+            &app,
+            &tab,
+            r.map_or_else(
+                |e| t!("Connection lost: {0}", format!("{e:#}")),
+                |_| if lost { t!("Connection lost.") } else { t!("The session has ended.") },
+            ),
+            lost,
+        );
     });
     Ok(())
 }
 
-/// Gửi phím tới một hoặc nhiều tab ("Gõ nhiều máy").
+fn ssh_of(c: &Core, tab: &str) -> R<Ssh> {
+    c.terminals.lock().unwrap().get(tab).and_then(|t| t.ssh.clone()).ok_or(t!("The SSH session is not connected."))
+}
+
+#[tauri::command]
+async fn tunnel_start(_app: AppHandle, c: State<'_, Core>, tab: String, tunnel: Tunnel) -> R<u16> {
+    let s = ssh_of(&c, &tab)?;
+    let map =
+        c.terminals.lock().unwrap().get(&tab).map(|t| t.tunnels.clone()).ok_or(t!("The session is not connected."))?;
+    if map.lock().unwrap().contains_key(&tunnel.id) {
+        return Err(t!("This tunnel is already running."));
+    }
+    let (stop, id) = (CancellationToken::new(), tunnel.id.clone());
+    let port = tunnel::start(s.handle, s.back, tunnel, stop.clone()).await.map_err(text)?;
+    map.lock().unwrap().insert(id, stop);
+    Ok(port)
+}
+#[tauri::command]
+fn tunnel_stop(c: State<Core>, tab: String, id: String) {
+    if let Some(t) = c.terminals.lock().unwrap().get(&tab)
+        && let Some(s) = t.tunnels.lock().unwrap().remove(&id)
+    {
+        s.cancel()
+    }
+}
+#[tauri::command]
+fn tunnel_list(c: State<Core>, tab: String) -> Vec<String> {
+    c.terminals
+        .lock()
+        .unwrap()
+        .get(&tab)
+        .map(|t| t.tunnels.lock().unwrap().keys().cloned().collect())
+        .unwrap_or_default()
+}
+
+#[derive(Serialize)]
+struct Ran {
+    output: String,
+    code: Option<u32>,
+}
+/// Runs one command on a saved session without opening a tab.
+#[tauri::command]
+async fn run_command(
+    app: AppHandle,
+    c: State<'_, Core>,
+    tab: String,
+    node: Node,
+    via: Vec<Node>,
+    command: String,
+) -> R<Ran> {
+    let work = async {
+        let hop = hops(&app, &c, &tab, via).await?;
+        let s = login(&app, &c, &tab, &node, true, hop.as_deref()).await?;
+        ssh::exec_status(&s.handle, &format!("{{ {command}\n}} 2>&1"), std::time::Duration::from_secs(120)).await
+    };
+    let (output, code) = work.await.map_err(text)?;
+    Ok(Ran { output, code })
+}
+
+#[tauri::command]
+async fn ssh_stats(c: State<'_, Core>, tab: String) -> R<String> {
+    ssh::exec(&ssh_of(&c, &tab)?.handle, ssh::STATS).await.map_err(text)
+}
+#[tauri::command]
+async fn ssh_cwd(c: State<'_, Core>, tab: String) -> R<String> {
+    let p = ssh::exec(&ssh_of(&c, &tab)?.handle, ssh::CWD).await.map_err(text)?.trim().to_string();
+    if p.starts_with('/') { Ok(p) } else { Err(t!("Could not read the terminal's current folder.")) }
+}
+
+/// Sends keystrokes to one or more tabs (broadcast typing).
 #[tauri::command]
 fn term_input(c: State<Core>, tabs: Vec<String>, data: String) {
     let t = c.terminals.lock().unwrap();
-    for x in tabs { if let Some(t) = t.get(&x) { let _ = t.tx.send(TermCmd::Data(data.clone().into_bytes())); } }
+    for x in tabs {
+        if let Some(t) = t.get(&x) {
+            let _ = t.tx.send(TermCmd::Data(data.clone().into_bytes()));
+        }
+    }
 }
 #[tauri::command]
 fn term_resize(c: State<Core>, tab: String, cols: u16, rows: u16) {
-    if let Some(t) = c.terminals.lock().unwrap().get(&tab) { let _ = t.tx.send(TermCmd::Resize(cols.max(2), rows.max(1))); }
+    if let Some(t) = c.terminals.lock().unwrap().get(&tab) {
+        let _ = t.tx.send(TermCmd::Resize(cols.max(2), rows.max(1)));
+    }
 }
 #[tauri::command]
-fn term_ack(c: State<Core>, tab: String, n: usize) { if let Some(t) = c.terminals.lock().unwrap().get(&tab) { t.flow.ack(n) } }
+fn term_ack(c: State<Core>, tab: String, n: usize) {
+    if let Some(t) = c.terminals.lock().unwrap().get(&tab) {
+        t.flow.ack(n)
+    }
+}
 
 #[tauri::command]
-fn close_tab(a: State<Asks>, c: State<Core>, tab: String) {
-    if let Some(t) = c.opening.lock().unwrap().remove(&tab) { t.cancel() }
+fn close_tab(app: AppHandle, a: State<Asks>, c: State<Core>, tab: String) {
+    let _ = &app;
+    if let Some(t) = c.opening.lock().unwrap().remove(&tab) {
+        t.cancel()
+    }
     a.cancel_tab(&tab);
-    if let Some(t) = c.terminals.lock().unwrap().remove(&tab) { let _ = t.tx.send(TermCmd::Close); t.stop.cancel(); }
-    if let Some(s) = c.screens.lock().unwrap().remove(&tab) { s.close() }
+    if let Some(t) = c.terminals.lock().unwrap().remove(&tab) {
+        let _ = t.tx.send(TermCmd::Close);
+        for (_, s) in t.tunnels.lock().unwrap().drain() {
+            s.cancel()
+        }
+        t.stop.cancel();
+    }
+    c.relays.lock().unwrap().remove(&tab);
+    if let Some(s) = c.screens.lock().unwrap().remove(&tab) {
+        s.close()
+    }
+    #[cfg(windows)]
+    {
+        let _ = app.run_on_main_thread(move || rdpwin::close(&tab));
+    }
 }
 
 // ---- RDP ----
 #[cfg(any(windows, target_os = "macos"))]
 mod clip {
-    use std::{cell::RefCell, collections::HashMap};
-    use ironrdp_cliprdr::backend::{ClipboardMessage, ClipboardMessageProxy};
     use ironrdp_client::rdp::{RdpClient, RdpInputSender};
-    #[cfg(windows)]
-    use ironrdp_cliprdr_native::WinClipboard as Native;
+    use ironrdp_cliprdr::backend::{ClipboardMessage, ClipboardMessageProxy};
     #[cfg(target_os = "macos")]
     use ironrdp_cliprdr_native::MacClipboard as Native;
+    #[cfg(windows)]
+    use ironrdp_cliprdr_native::WinClipboard as Native;
+    use std::{cell::RefCell, collections::HashMap};
 
     #[derive(Clone, Debug)]
     struct Proxy(RdpInputSender);
-    impl ClipboardMessageProxy for Proxy { fn send_clipboard_message(&self, m: ClipboardMessage) { let _ = self.0.send_clipboard(m); } }
+    impl ClipboardMessageProxy for Proxy {
+        fn send_clipboard_message(&self, m: ClipboardMessage) {
+            let _ = self.0.send_clipboard(m);
+        }
+    }
 
-    // Clipboard chỉ được tạo và hủy ở luồng chính
+    // The clipboard must be created and dropped on the main thread
     thread_local! { static LIVE: RefCell<HashMap<String, Native>> = RefCell::default(); }
 
     pub fn attach(tab: &str, client: RdpClient) -> RdpClient {
         match Native::new(Proxy(client.input_sender())) {
-            Ok(c) => { let client = client.with_cliprdr_backend_factory(c.backend_factory()); LIVE.with_borrow_mut(|m| m.insert(tab.into(), c)); client }
+            Ok(c) => {
+                let client = client.with_cliprdr_backend_factory(c.backend_factory());
+                LIVE.with_borrow_mut(|m| m.insert(tab.into(), c));
+                client
+            }
             Err(_) => client,
         }
     }
-    pub fn drop_tab(tab: &str) { LIVE.with_borrow_mut(|m| m.remove(tab)); }
+    pub fn drop_tab(tab: &str) {
+        LIVE.with_borrow_mut(|m| m.remove(tab));
+    }
 }
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -175,130 +544,476 @@ fn clipboard(app: &AppHandle, tab: &str) -> Option<rdp::Attach> {
         let (tx, rx) = std::sync::mpsc::channel();
         let cell = Arc::new(Mutex::new(Some(client)));
         let c2 = cell.clone();
-        let _ = app.run_on_main_thread(move || { let c = c2.lock().unwrap().take(); if let Some(c) = c { let _ = tx.send(clip::attach(&tab, c)); } });
-        rx.recv().expect("luồng chính đã dừng")
+        let _ = app.run_on_main_thread(move || {
+            let c = c2.lock().unwrap().take();
+            if let Some(c) = c {
+                let _ = tx.send(clip::attach(&tab, c));
+            }
+        });
+        rx.recv().expect("the main thread has stopped")
     }))
 }
 #[cfg(not(any(windows, target_os = "macos")))]
-fn clipboard(_: &AppHandle, _: &str) -> Option<rdp::Attach> { None }
+fn clipboard(_: &AppHandle, _: &str) -> Option<rdp::Attach> {
+    None
+}
 
 #[derive(Clone, Serialize)]
-struct Screen { tab: String, event: &'static str }
+struct Screen {
+    tab: String,
+    event: &'static str,
+}
 
+#[derive(Clone, Copy, Deserialize)]
+#[cfg_attr(not(windows), allow(dead_code))]
+struct Area {
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    scale: u32,
+}
+#[cfg(windows)]
+impl From<Area> for rdpwin::Rect {
+    fn from(a: Area) -> Self {
+        Self { x: a.x, y: a.y, width: a.width, height: a.height, scale: a.scale }
+    }
+}
+
+/// Opens RDP. Returns "native" when the Windows control is used, "rust" when the app draws the screen itself.
 #[tauri::command]
-async fn open_rdp(app: AppHandle, c: State<'_, Core>, tab: String, node: Node, stored: bool, retry: bool, width: u16, height: u16, scale: u32, out: Channel<InvokeResponseBody>) -> R<()> {
+#[allow(clippy::too_many_arguments)]
+async fn open_rdp(
+    app: AppHandle,
+    c: State<'_, Core>,
+    tab: String,
+    node: Node,
+    via: Vec<Node>,
+    stored: bool,
+    retry: bool,
+    area: Area,
+    out: Channel<InvokeResponseBody>,
+) -> R<&'static str> {
     let stop = begin(&c, &tab);
-    let id = node.id.clone();
-    let saved = if stored && !retry { tokio::task::spawn_blocking(move || vault::get(&id)).await.ok().flatten() } else { None };
     let ask_fn = asker(&app, &tab);
-    let password = match saved {
-        Some(p) => p,
-        None => {
-            let r = ask::ask(&ask_fn, AskKind::Password, "Nhập mật khẩu Windows", format!("{}@{}", node.user, node.host), stored).await.ok_or("Đã hủy.")?;
-            if r.save {
-                let (id, p) = (node.id.clone(), r.text.clone());
-                if let Ok(Err(e)) = tokio::task::spawn_blocking(move || vault::set(&id, &p)).await { let _ = app.emit("notice", e); }
-            }
-            r.text
+    let work = async {
+        let password = password(&app, &ask_fn, &node, &t!("Enter the Windows password"), stored, retry).await?;
+        let (mut host, mut port) = (node.host.clone(), node.port);
+        if let Some(h) = hops(&app, &c, &tab, via).await? {
+            let t = Tunnel { kind: "L".into(), host: node.host.clone(), host_port: node.port, ..Default::default() };
+            port = tunnel::start(h, Default::default(), t, stop.clone()).await?;
+            host = "127.0.0.1".into();
         }
+        anyhow::Ok((password, host, port))
     };
-    if stop.is_cancelled() { return Err("Đã hủy.".into()) }
-    let o = rdp::Options { host: node.host, port: node.port, user: node.user, password, width, height, scale };
+    let (password, host, port) =
+        tokio::select! { r = work => r.map_err(text)?, _ = stop.cancelled() => return Err(t!("Cancelled.")) };
     let (a, t) = (app.clone(), tab.clone());
     let events = Arc::new(move |e| match e {
-        rdp::Event::Connected => { let _ = a.emit("screen", Screen { tab: t.clone(), event: "connected" }); }
-        rdp::Event::Cursor(e) => { let _ = a.emit("screen", Screen { tab: t.clone(), event: e }); }
+        rdp::Event::Connected => {
+            let _ = a.emit("screen", Screen { tab: t.clone(), event: "connected" });
+        }
+        rdp::Event::Cursor(e) => {
+            let _ = a.emit("screen", Screen { tab: t.clone(), event: e });
+        }
         rdp::Event::Closed(why) => {
             #[cfg(any(windows, target_os = "macos"))]
-            { let t = t.clone(); let _ = a.run_on_main_thread(move || clip::drop_tab(&t)); }
-            // Tab đã mở lại hoặc đã đóng thì phiên cũ không được báo nữa
-            if !stop.is_cancelled() { a.state::<Core>().screens.lock().unwrap().remove(&t); closed(&a, &t, why); }
+            {
+                // Do not destroy the control inside its own event
+                let (a, t) = (a.clone(), t.clone());
+                std::thread::spawn(move || {
+                    let _ = a.run_on_main_thread(move || {
+                        clip::drop_tab(&t);
+                        #[cfg(windows)]
+                        rdpwin::close(&t);
+                    });
+                });
+            }
+            // An old session must stay silent once its tab was reopened or closed
+            if !stop.is_cancelled() {
+                a.state::<Core>().screens.lock().unwrap().remove(&t);
+                stop.cancel();
+                closed(&a, &t, why, false);
+            }
         }
     });
+    #[cfg(windows)]
+    if node.opt.engine != "rust" && rdpwin::available() {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let (a, t) = (app.clone(), tab.clone());
+        let o = rdpwin::Options { host, port, user: node.user, password, opt: node.opt };
+        app.run_on_main_thread(move || {
+            rdpwin::close(&t);
+            let _ = tx.send(rdpwin::open(&a, &t, o, area.into(), move |e| events(e)));
+        })
+        .map_err(text)?;
+        rx.await.map_err(text)??;
+        return Ok("native");
+    }
+    let o = rdp::Options {
+        host,
+        port,
+        user: node.user,
+        password,
+        width: area.width.clamp(200, 8192) as u16,
+        height: area.height.clamp(200, 8192) as u16,
+        scale: area.scale,
+    };
     let (trust, attach) = (c.trust.clone(), clipboard(&app, &tab));
-    let s = tokio::task::spawn_blocking(move || rdp::start(o, trust, ask_fn, sink(out), events, attach)).await.map_err(text)?.map_err(text)?;
+    let s = tokio::task::spawn_blocking(move || rdp::start(o, trust, ask_fn, sink(out), events, attach))
+        .await
+        .map_err(text)?
+        .map_err(text)?;
     c.screens.lock().unwrap().insert(tab, s);
+    Ok("rust")
+}
+/// Moves the Windows RDP window over its empty area in the interface.
+#[tauri::command]
+fn rdp_place(app: AppHandle, tab: String, area: Area, show: bool, resize: bool) {
+    #[cfg(windows)]
+    {
+        let _ = app.run_on_main_thread(move || rdpwin::place(&tab, area.into(), show, resize));
+    }
+    #[cfg(not(windows))]
+    let _ = (app, tab, area, show, resize);
+}
+#[tauri::command]
+fn rdp_native(app: AppHandle, tab: String, action: String) {
+    #[cfg(windows)]
+    {
+        let _ = app.run_on_main_thread(move || if action == "full" { rdpwin::full(&tab) } else { rdpwin::focus(&tab) });
+    }
+    #[cfg(not(windows))]
+    let _ = (app, tab, action);
+}
+/// Opens the Windows Remote Desktop app. The password never goes on the command line; mstsc asks for it.
+#[tauri::command]
+fn open_mstsc(host: String, port: u16) -> R<()> {
+    if !cfg!(windows) {
+        return Err(t!("Only available on Windows."));
+    }
+    std::process::Command::new("mstsc.exe").arg(format!("/v:{host}:{port}")).spawn().map(|_| ()).map_err(text)
+}
+
+// ---- VNC: the interface speaks RFB, this side only relays bytes ----
+#[tauri::command]
+async fn open_vnc(
+    app: AppHandle,
+    c: State<'_, Core>,
+    tab: String,
+    node: Node,
+    via: Vec<Node>,
+    out: Channel<InvokeResponseBody>,
+) -> R<()> {
+    let stop = begin(&c, &tab);
+    let work = async {
+        let h = hops(&app, &c, &tab, via).await?;
+        anyhow::Ok((ssh::dial_via(h.as_deref(), &node.host, node.port).await?, h))
+    };
+    let (s, hop) =
+        tokio::select! { r = work => r.map_err(text)?, _ = stop.cancelled() => return Err(t!("Cancelled.")) };
+    let (mut r, mut w) = tokio::io::split(s);
+    let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    c.relays.lock().unwrap().insert(tab.clone(), tx);
+    tokio::spawn(async move {
+        let up = async {
+            while let Some(d) = rx.recv().await {
+                if w.write_all(&d).await.is_err() {
+                    break;
+                }
+            }
+        };
+        let down = async {
+            let mut b = vec![0; 64 * 1024];
+            while let Ok(n @ 1..) = r.read(&mut b).await {
+                if out.send(InvokeResponseBody::Raw(b[..n].to_vec())).is_err() {
+                    break;
+                }
+            }
+        };
+        tokio::select! { _ = up => {}, _ = down => {}, _ = stop.cancelled() => return }
+        drop(hop);
+        app.state::<Core>().relays.lock().unwrap().remove(&tab);
+        closed(&app, &tab, t!("The VNC session has ended."), false);
+    });
     Ok(())
 }
 #[tauri::command]
-fn rdp_input(c: State<Core>, tab: String, list: Vec<rdp::Input>) { if let Some(s) = c.screens.lock().unwrap().get(&tab) { s.input(list) } }
-#[tauri::command]
-fn rdp_resize(c: State<Core>, tab: String, width: u16, height: u16, scale: u32) { if let Some(s) = c.screens.lock().unwrap().get(&tab) { s.resize(width, height, scale) } }
-#[tauri::command]
-fn rdp_ack(c: State<Core>, tab: String) { if let Some(s) = c.screens.lock().unwrap().get(&tab) { s.ack() } }
+fn vnc_send(c: State<Core>, request: Request) {
+    let (Some(tab), InvokeBody::Raw(d)) = (request.headers().get("tab").and_then(|t| t.to_str().ok()), request.body())
+    else {
+        return;
+    };
+    if let Some(t) = c.relays.lock().unwrap().get(tab) {
+        let _ = t.send(d.clone());
+    }
+}
+#[tauri::command(async)]
+fn vnc_password(id: String) -> Option<String> {
+    vault::get(&id)
+}
 
-// ---- SFTP ----
-async fn sftp(c: &Core, tab: &str) -> R<Arc<SftpSession>> {
-    let (h, slot) = c.terminals.lock().unwrap().get(tab).and_then(|t| t.ssh.as_ref()).map(|s| (s.handle.clone(), s.sftp.clone())).ok_or("Phiên chưa kết nối.")?;
+// ---- Tools ----
+#[tauri::command]
+fn list_shells() -> Vec<(String, Vec<String>)> {
+    term::shells()
+}
+#[tauri::command(async)]
+fn list_serial() -> Vec<String> {
+    term::serial_ports()
+}
+#[tauri::command]
+async fn scan_ports(host: String, ports: String) -> R<Vec<u16>> {
+    net::scan(host.trim(), net::ports(&ports).map_err(text)?).await.map_err(text)
+}
+#[tauri::command]
+async fn dns_lookup(host: String) -> R<Vec<String>> {
+    net::resolve(host.trim()).await.map_err(text)
+}
+#[tauri::command]
+async fn wake_on_lan(mac: String) -> R<()> {
+    net::wake(&mac).await.map_err(text)
+}
+
+/// Creates an Ed25519 key pair and returns the public key. Never overwrites a file.
+#[tauri::command(async)]
+fn make_key(path: PathBuf, comment: String, passphrase: String) -> R<String> {
+    new_key(&path, &comment, &passphrase).map_err(text)
+}
+pub fn new_key(path: &std::path::Path, comment: &str, passphrase: &str) -> anyhow::Result<String> {
+    use russh::keys::{Algorithm, PrivateKey, ssh_key::LineEnding};
+    let mut k = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519)?;
+    k.set_comment(comment);
+    let public = k.public_key().to_openssh()?;
+    if !passphrase.is_empty() {
+        k = k.encrypt(&mut rand::rng(), passphrase)?
+    }
+    let mut o = std::fs::File::options();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    o.open(path)
+        .with_context(|| t!("Cannot create {0}", path.display()))?
+        .write_all(k.to_openssh(LineEnding::LF)?.as_bytes())?;
+    std::fs::write(path.with_added_extension("pub"), format!("{public}\n"))?;
+    Ok(public)
+}
+/// Adds a public key to the server of a connected tab.
+#[tauri::command]
+async fn install_key(c: State<'_, Core>, tab: String, public: String) -> R<()> {
+    let k = russh::keys::PublicKey::from_openssh(public.trim()).map_err(|_| t!("This is not a public key."))?;
+    let mut k = k;
+    k.set_comment("");
+    let line = k.to_openssh().map_err(text)?;
+    let cmd = format!(
+        "umask 077; mkdir -p ~/.ssh && touch ~/.ssh/authorized_keys && {{ grep -qF '{line}' ~/.ssh/authorized_keys || printf '\\n%s\\n' '{line}' >> ~/.ssh/authorized_keys; }} && echo DA-XONG"
+    );
+    if ssh::exec(&ssh_of(&c, &tab)?.handle, &cmd).await.map_err(text)?.contains("DA-XONG") {
+        Ok(())
+    } else {
+        Err(t!("The server did not allow writing to ~/.ssh/authorized_keys."))
+    }
+}
+
+#[tauri::command]
+fn set_language(table: HashMap<String, String>) {
+    i18n::set(table)
+}
+#[tauri::command]
+fn load_settings(c: State<Core>) -> serde_json::Value {
+    std::fs::read(c.dir.join("settings.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or(serde_json::Value::Null)
+}
+#[tauri::command]
+fn save_settings(c: State<Core>, settings: serde_json::Value) -> R<()> {
+    store::write_atomic(&c.dir.join("settings.json"), &serde_json::to_vec_pretty(&settings).map_err(text)?)
+        .map_err(text)
+}
+#[tauri::command]
+fn data_path(c: State<Core>) -> String {
+    c.dir.display().to_string()
+}
+/// Exports the session list, without passwords.
+#[tauri::command]
+fn export_sessions(path: PathBuf, sessions: Vec<Node>) -> R<()> {
+    store::write_atomic(&path, &serde_json::to_vec_pretty(&store::Document { version: 1, sessions }).map_err(text)?)
+        .map_err(text)
+}
+
+#[tauri::command]
+fn rdp_input(c: State<Core>, tab: String, list: Vec<rdp::Input>) {
+    if let Some(s) = c.screens.lock().unwrap().get(&tab) {
+        s.input(list)
+    }
+}
+#[tauri::command]
+fn rdp_resize(c: State<Core>, tab: String, area: Area) {
+    if let Some(s) = c.screens.lock().unwrap().get(&tab) {
+        s.resize(area.width.clamp(200, 8192) as u16, area.height.clamp(200, 8192) as u16, area.scale)
+    }
+}
+#[tauri::command]
+fn rdp_ack(c: State<Core>, tab: String) {
+    if let Some(s) = c.screens.lock().unwrap().get(&tab) {
+        s.ack()
+    }
+}
+
+// ---- File ----
+async fn fs_of(c: &Core, tab: &str) -> R<Fs> {
+    let (ssh, slot) = c
+        .terminals
+        .lock()
+        .unwrap()
+        .get(tab)
+        .map(|t| (t.ssh.clone(), t.fs.clone()))
+        .ok_or(t!("The session is not connected."))?;
     let mut g = slot.lock().await;
-    if let Some(s) = &*g { if s.canonicalize(".").await.is_ok() { return Ok(s.clone()) } }
-    let s = Arc::new(ssh::sftp(&h).await.map_err(|e| format!("Server không mở được SFTP: {e:#}"))?);
-    *g = Some(s.clone());
-    Ok(s)
+    match &*g {
+        Some(f @ Fs::Ftp(_)) => return Ok(f.clone()),
+        Some(f) if f.real(".").await.is_ok() => return Ok(f.clone()),
+        _ => {}
+    }
+    let h = ssh.ok_or(t!("This session has no files."))?.handle;
+    let f = Fs::Sftp(Arc::new(
+        ssh::sftp(&h).await.map_err(|e| t!("The server could not start SFTP: {0}", format!("{e:#}")))?,
+    ));
+    *g = Some(f.clone());
+    Ok(f)
 }
 
 #[derive(Serialize)]
-struct Listing { path: String, entries: Vec<files::Entry> }
+struct Listing {
+    path: String,
+    entries: Vec<files::Entry>,
+}
 #[tauri::command]
 async fn fs_list(c: State<'_, Core>, tab: String, path: String) -> R<Listing> {
-    let s = sftp(&c, &tab).await?;
-    let path = s.canonicalize(path).await.map_err(text)?;
-    Ok(Listing { entries: files::list(&s, &path).await.map_err(text)?, path })
+    let s = fs_of(&c, &tab).await?;
+    let path = s.real(&path).await.map_err(text)?;
+    Ok(Listing { entries: s.list(&path).await.map_err(text)?, path })
 }
 
 #[derive(Clone, Serialize)]
-struct Step { job: String, name: String, done: u64, total: u64 }
+struct Step {
+    job: String,
+    name: String,
+    done: u64,
+    total: u64,
+}
 
 async fn job<T>(app: &AppHandle, id: &str, f: impl AsyncFnOnce(&mut files::Progress<'_>) -> anyhow::Result<T>) -> R<T> {
     let c = app.state::<Core>();
     let stop = CancellationToken::new();
     c.jobs.lock().unwrap().insert(id.into(), stop.clone());
-    let report = |name: &str, done, total| { let _ = app.emit("progress", Step { job: id.into(), name: name.into(), done, total }); };
+    let report = |name: &str, done, total| {
+        let _ = app.emit("progress", Step { job: id.into(), name: name.into(), done, total });
+    };
     let r = f(&mut files::Progress::new(&report, stop)).await;
     c.jobs.lock().unwrap().remove(id);
     r.map_err(text)
 }
 #[tauri::command]
-fn cancel_job(c: State<Core>, job: String) { if let Some(t) = c.jobs.lock().unwrap().get(&job) { t.cancel() } }
+fn cancel_job(c: State<Core>, job: String) {
+    if let Some(t) = c.jobs.lock().unwrap().get(&job) {
+        t.cancel()
+    }
+}
 
 #[tauri::command]
-async fn fs_upload(app: AppHandle, c: State<'_, Core>, tab: String, id: String, files: Vec<PathBuf>, dir: String) -> R<()> {
-    let s = sftp(&c, &tab).await?;
-    job(&app, &id, async |p| { for f in &files { files::upload(&s, f, &dir, p).await? } Ok(()) }).await
+async fn fs_upload(
+    app: AppHandle,
+    c: State<'_, Core>,
+    tab: String,
+    id: String,
+    files: Vec<PathBuf>,
+    dir: String,
+) -> R<()> {
+    let s = fs_of(&c, &tab).await?;
+    job(&app, &id, async |p| {
+        for f in &files {
+            s.upload(f, &dir, p).await?
+        }
+        Ok(())
+    })
+    .await
 }
 
 #[derive(serde::Deserialize)]
-struct Pick { path: String, name: String, dir: bool }
-/// `overwrite` = false: có file trùng thì trả về tên các file đó và chưa tải gì.
+struct Pick {
+    path: String,
+    name: String,
+    dir: bool,
+}
+/// With `overwrite` = false, returns the names that already exist and downloads nothing.
 #[tauri::command]
-async fn fs_download(app: AppHandle, c: State<'_, Core>, tab: String, id: String, picks: Vec<Pick>, to: PathBuf, overwrite: bool) -> R<Vec<String>> {
-    let plan: Vec<_> = picks.into_iter().map(|p| { let l = to.join(files::safe_name(&p.name)); (p, l) }).collect();
+async fn fs_download(
+    app: AppHandle,
+    c: State<'_, Core>,
+    tab: String,
+    id: String,
+    picks: Vec<Pick>,
+    to: PathBuf,
+    overwrite: bool,
+) -> R<Vec<String>> {
+    let plan: Vec<_> = picks
+        .into_iter()
+        .map(|p| {
+            let l = to.join(files::safe_name(&p.name));
+            (p, l)
+        })
+        .collect();
     let same: Vec<String> = plan.iter().filter(|(_, l)| l.exists()).map(|(p, _)| p.name.clone()).collect();
-    if !overwrite && !same.is_empty() { return Ok(same) }
-    let s = sftp(&c, &tab).await?;
-    job(&app, &id, async |p| { for (x, l) in &plan { files::download(&s, &x.path, x.dir, l, p).await? } Ok(()) }).await?;
+    if !overwrite && !same.is_empty() {
+        return Ok(same);
+    }
+    let s = fs_of(&c, &tab).await?;
+    job(&app, &id, async |p| {
+        for (x, l) in &plan {
+            s.download(&x.path, x.dir, l, p).await?
+        }
+        Ok(())
+    })
+    .await?;
     Ok(vec![])
 }
 #[tauri::command]
 async fn fs_delete(c: State<'_, Core>, tab: String, picks: Vec<Pick>) -> R<()> {
-    let s = sftp(&c, &tab).await?;
-    for p in picks { files::remove(&s, &p.path, p.dir).await.map_err(text)? }
+    let s = fs_of(&c, &tab).await?;
+    for p in picks {
+        s.remove(&p.path, p.dir).await.map_err(text)?
+    }
     Ok(())
 }
 #[tauri::command]
-async fn fs_mkdir(c: State<'_, Core>, tab: String, path: String) -> R<()> { sftp(&c, &tab).await?.create_dir(path).await.map_err(text) }
-#[tauri::command]
-async fn fs_rename(c: State<'_, Core>, tab: String, from: String, to: String) -> R<()> {
-    let s = sftp(&c, &tab).await?;
-    if s.try_exists(&to).await.map_err(text)? { return Err("Tên này đã có trên server.".into()) }
-    s.rename(from, to).await.map_err(text)
+async fn fs_mkdir(c: State<'_, Core>, tab: String, path: String) -> R<()> {
+    fs_of(&c, &tab).await?.mkdir(&path).await.map_err(text)
 }
 #[tauri::command]
-async fn fs_read(c: State<'_, Core>, tab: String, path: String) -> R<Response> { Ok(Response::new(files::read_text(&*sftp(&c, &tab).await?, &path).await.map_err(text)?.into_bytes())) }
+async fn fs_rename(c: State<'_, Core>, tab: String, from: String, to: String) -> R<()> {
+    let s = fs_of(&c, &tab).await?;
+    if s.exists(&to).await.map_err(text)? {
+        return Err(t!("That name already exists on the server."));
+    }
+    s.rename(&from, &to).await.map_err(text)
+}
 #[tauri::command]
-async fn fs_write(c: State<'_, Core>, tab: String, path: String, content: String) -> R<()> { files::write_text(&*sftp(&c, &tab).await?, &path, &content).await.map_err(text) }
+async fn fs_read(c: State<'_, Core>, tab: String, path: String) -> R<Response> {
+    Ok(Response::new(fs_of(&c, &tab).await?.read_text(&path).await.map_err(text)?.into_bytes()))
+}
+#[tauri::command]
+async fn fs_write(c: State<'_, Core>, tab: String, path: String, content: String) -> R<()> {
+    fs_of(&c, &tab).await?.write_text(&path, &content).await.map_err(text)
+}
 
-/// Có thư mục "data" cạnh file chạy thì dùng nó (kiểu portable).
+#[tauri::command]
+async fn fs_chmod(c: State<'_, Core>, tab: String, path: String, mode: u32) -> R<()> {
+    fs_of(&c, &tab).await?.chmod(&path, mode & 0o7777).await.map_err(text)
+}
+
+/// Uses a "data" folder next to the executable if there is one (portable mode).
 fn data_dir() -> PathBuf {
     let near = std::env::current_exe().ok().and_then(|p| Some(p.parent()?.join("data"))).filter(|p| p.is_dir());
     near.or_else(|| dirs::config_dir().map(|d| d.join("DevQNTerm"))).unwrap_or_else(|| "data".into())
@@ -306,14 +1021,76 @@ fn data_dir() -> PathBuf {
 
 pub fn run() {
     let dir = data_dir();
-    let core = Core { store: Mutex::new(Store::new(&dir)), trust: Arc::new(TrustStore::new(&dir)), terminals: Default::default(), screens: Default::default(), opening: Default::default(), jobs: Default::default() };
+    let core = Core {
+        store: Mutex::new(Store::new(&dir)),
+        trust: Arc::new(TrustStore::new(&dir)),
+        terminals: Default::default(),
+        screens: Default::default(),
+        opening: Default::default(),
+        jobs: Default::default(),
+        relays: Default::default(),
+        dir,
+    };
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
-        .manage(core).manage(Asks::default())
-        .invoke_handler(tauri::generate_handler![load_sessions, save_sessions, find_moba, import_moba, has_password, set_password, delete_password, copy_password, answer,
-            open_terminal, term_input, term_resize, term_ack, close_tab, open_rdp, rdp_input, rdp_resize, rdp_ack,
-            fs_list, fs_upload, fs_download, fs_delete, fs_mkdir, fs_rename, fs_read, fs_write, cancel_job])
+        .manage(core)
+        .manage(Asks::default())
+        .invoke_handler(tauri::generate_handler![
+            load_sessions,
+            save_sessions,
+            find_imports,
+            import_sessions,
+            set_language,
+            has_password,
+            set_password,
+            delete_password,
+            copy_password,
+            answer,
+            open_terminal,
+            tunnel_start,
+            tunnel_stop,
+            tunnel_list,
+            run_command,
+            ssh_stats,
+            ssh_cwd,
+            rdp_place,
+            rdp_native,
+            open_mstsc,
+            open_vnc,
+            vnc_send,
+            vnc_password,
+            list_shells,
+            list_serial,
+            scan_ports,
+            dns_lookup,
+            wake_on_lan,
+            make_key,
+            install_key,
+            load_settings,
+            save_settings,
+            data_path,
+            export_sessions,
+            term_input,
+            term_resize,
+            term_ack,
+            close_tab,
+            open_rdp,
+            rdp_input,
+            rdp_resize,
+            rdp_ack,
+            fs_list,
+            fs_upload,
+            fs_download,
+            fs_delete,
+            fs_mkdir,
+            fs_rename,
+            fs_read,
+            fs_write,
+            fs_chmod,
+            cancel_job
+        ])
         .run(tauri::generate_context!())
-        .expect("không khởi động được DevQN Term");
+        .expect("could not start DevQN Term");
 }

@@ -1,1 +1,43 @@
-{"name":"devqn-term","private":true,"version":"0.2.0","type":"module","license":"MIT","scripts":{"dev":"vite","build":"vite build","check":"svelte-check --tsconfig ./tsconfig.json","tauri":"tauri"},"devDependencies":{"@sveltejs/ts-content-mapper":"^0.2.2","@sveltejs/vite-plugin-svelte":"^7.4.0","@tauri-apps/cli":"^2.13.1","@tsconfig/svelte":"^5.0.9","svelte":"^5.63.0","svelte-check":"^4.8.2","typescript":"^7.1.2","vite":"^8.4.6"},"dependencies":{"@codemirror/state":"^6.7.6","@codemirror/theme-one-dark":"^6.1.3","@codemirror/view":"^6.44.5","@tauri-apps/api":"^2.13.0","@tauri-apps/plugin-clipboard-manager":"^2.5.0","@tauri-apps/plugin-dialog":"^2.9.0","@xterm/addon-fit":"^0.11.0","@xterm/addon-search":"^0.16.0","@xterm/addon-webgl":"^0.19.0","@xterm/xterm":"^6.0.0","codemirror":"^6.0.2"}}
+{
+  "name": "devqn-term",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "check": "svelte-check --tsconfig ./tsconfig.json",
+    "tauri": "tauri",
+    "locales": "node scripts/check-locales.mjs",
+    "format": "prettier --write src scripts && cargo fmt --manifest-path src-tauri/Cargo.toml"
+  },
+  "devDependencies": {
+    "@sveltejs/ts-content-mapper": "^0.2.2",
+    "@sveltejs/vite-plugin-svelte": "^7.4.0",
+    "@tauri-apps/cli": "^2.13.1",
+    "@tsconfig/svelte": "^5.0.9",
+    "prettier": "^3.10.3",
+    "prettier-plugin-svelte": "^4.2.0",
+    "svelte": "^5.63.0",
+    "svelte-check": "^4.8.2",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6"
+  },
+  "dependencies": {
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/theme-one-dark": "^6.1.3",
+    "@codemirror/view": "^6.44.5",
+    "@novnc/novnc": "^1.7.0",
+    "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/plugin-clipboard-manager": "^2.5.0",
+    "@tauri-apps/plugin-dialog": "^2.9.0",
+    "@tauri-apps/plugin-opener": "^2.7.3",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/addon-search": "^0.16.0",
+    "@xterm/addon-web-links": "^0.12.0",
+    "@xterm/addon-webgl": "^0.19.0",
+    "@xterm/xterm": "^6.0.0",
+    "codemirror": "^6.0.2"
+  }
+}

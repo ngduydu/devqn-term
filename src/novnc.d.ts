@@ -1,0 +1,12 @@
+declare module '@novnc/novnc' {
+  export default class RFB extends EventTarget {
+    constructor(target: HTMLElement, channel: string | WebSocket, options?: object);
+    scaleViewport: boolean;
+    resizeSession: boolean;
+    background: string;
+    focus(): void;
+    disconnect(): void;
+    sendCtrlAltDel(): void;
+    sendCredentials(c: { username: string; password: string; target: string }): void;
+  }
+}

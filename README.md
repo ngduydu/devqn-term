@@ -1,54 +1,85 @@
 # DevQN Term
 
-Trình quản lý phiên SSH, SFTP và RDP. Mã nguồn mở, không giới hạn số phiên. Viết bằng Rust, Tauri 2 và Svelte 5 để chạy trên Windows, macOS và Linux.
+One window for every server: SSH, RDP, SFTP, FTP, VNC, Telnet, serial and local terminals.
+Free, open source (MIT), with no session limit. For Windows, macOS and Linux.
 
-*Open-source SSH, SFTP and RDP session manager built with Rust, Tauri 2 and Svelte 5. No session limit. The interface is in Vietnamese.*
+[Tiếng Việt](README.vi.md)
 
-> Bản 0.2, còn mới. Hãy thử với server không quan trọng trước.
+![DevQN Term with an SSH session, its files and the server's load](docs/screenshot.png)
 
-## Có gì
+## Features
 
-- Cây phiên có thư mục: thêm, sửa, nhân bản, kéo thả, tìm theo tên, IP, user, ghi chú
-- SSH bằng mật khẩu, private key hoặc OTP; terminal của máy này trong cùng cửa sổ
-- SFTP cạnh terminal: kéo thả để tải lên, tải cả thư mục, sửa file ngay trong app
-- RDP trong tab, viết hoàn toàn bằng Rust (IronRDP), có NLA và đổi độ phân giải theo cửa sổ
-- Gõ một lần cho nhiều máy SSH
-- Nhập phiên SSH/RDP từ `MobaXterm.ini` hoặc `.mxtsessions` (không đọc mật khẩu)
+**Sessions**
+- Unlimited sessions in folders, with drag and drop, colors (mark production in red) and notes
+- Quick connect: type `root@10.0.0.5`, `rdp:admin@10.0.0.6`, `vnc:10.0.0.7:5901`
+- `Ctrl+Shift+P` finds sessions, open tabs and commands, also without typing accents
+- Split the window into 2 or 4 panes; tabs from last time come back
 
-Chưa có: SSH tunnel, macro, VNC, Telnet, X server, clipboard dạng file cho RDP.
+**SSH**
+- Passwords, private keys (OpenSSH, PEM, PPK), an SSH agent, jump hosts, automatic reconnect
+- File panel next to the terminal: upload, download, edit in place, permissions, follow the terminal's folder
+- CPU, memory, disk and network bar, with nothing installed on the server
+- Tunnels: local, remote and SOCKS5
+- Type into every SSH tab at once, or run one command on many servers and compare the output
+- Snippets with `{{questions}}`, and recording of what you type
+- X11 forwarding, session logs, key generation and installation on a server
 
-## Phím tắt
+**Remote desktops**
+- Windows: RDP uses the control built into Windows, the same one as Remote Desktop, with drives, printers and sound
+- macOS and Linux: RDP uses [IronRDP](https://github.com/Devolutions/IronRDP) with a shared clipboard. It can also be chosen on Windows
+- VNC through [noVNC](https://github.com/novnc/noVNC)
 
-| Phím | Việc |
-|---|---|
-| Bôi đen / chuột phải | Copy / dán |
-| `Ctrl+Shift+C` / `Ctrl+Shift+V` | Copy / dán |
-| `Ctrl+Shift+F` | Tìm trong terminal |
-| `Ctrl+Shift+N` / `P` / `W` | Phiên mới / tìm phiên / đóng tab |
-| `Ctrl+Tab` | Đổi tab (khi không ở trong RDP) |
-| `Ctrl` + lăn chuột, `Ctrl+0` | Đổi cỡ chữ, về mặc định |
-| `Ctrl+Alt+Enter` | RDP toàn màn hình |
-| `R` | Kết nối lại khi phiên đã ngắt |
+**Tools**: port scan, DNS lookup, ping, traceroute, Wake-on-LAN
+
+## Import
+
+DevQN Term finds the sessions of other tools on your computer, or reads the file you pick:
+
+MobaXterm · PuTTY · KiTTY · WinSCP · mRemoteNG · RDCMan · FileZilla · Xshell · SecureCRT · Remmina · electerm · OpenSSH `~/.ssh/config` · `.rdp` · CSV
+
+Only names, folders, hosts, ports, user names and key paths are read. **Saved passwords are never read.**
+
+## Shortcuts
+
+| Keys | Action |
+| --- | --- |
+| `Ctrl+Shift+P` | Search everything |
+| `Ctrl+Shift+N` | New session |
+| `Ctrl+Tab` | Next tab |
+| `Ctrl+Shift+C` / `V` | Copy / paste |
+| `Ctrl+Shift+F` | Find in the terminal |
+| `Ctrl+,` | Settings |
+
+While a remote desktop has the keyboard, keys go to the remote computer.
+
+## Security
+
+- Passwords are kept in the keychain of your operating system, and only if you ask for it. They are never written to the session file.
+- The first time you connect, you are shown the key or certificate of the server. If it changes later, you are warned.
+- No telemetry, no account, no cloud. The app only connects to the servers you open.
+- Telnet, FTP without TLS and VNC are not encrypted. Use them through a tunnel or on a network you trust.
+
+Please report security problems privately, as described in [SECURITY.md](SECURITY.md).
+
+## Your data
+
+Sessions and settings are JSON files in the `DevQNTerm` folder of your user profile; *Settings* shows the exact path.
+Portable use: create a folder named `data` next to the program and everything stays there. Passwords still go to the keychain of the computer.
 
 ## Build
 
-Cần Node 22, Rust bản stable và các gói theo [hướng dẫn của Tauri](https://tauri.app/start/prerequisites/). Windows cần thêm CMake và NASM.
+You need [Rust](https://rustup.rs), [Node.js](https://nodejs.org) 22 or newer, and the [Tauri requirements](https://tauri.app/start/prerequisites/) of your system. Windows also needs [NASM](https://www.nasm.us).
 
-```
+```sh
 npm ci
-npm run tauri dev      # chạy thử
-npm run tauri build    # tạo bộ cài cho hệ điều hành đang dùng
+npx tauri dev      # run while developing
+npx tauri build    # make the installer
 ```
 
-Test: `cargo test` trong `src-tauri`. Test với server thật chỉ chạy khi đặt `DQT_SSH` hoặc `DQT_RDP` dạng `user:matkhau@host:port`, và `DQT_KEY` là đường dẫn private key.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the code layout, the tests and how to add a language or an importer.
 
-## Dữ liệu và bảo mật
+## License
 
-- Phiên nằm ở `%APPDATA%\DevQNTerm` (Windows), `~/Library/Application Support/DevQNTerm` (macOS), `~/.config/DevQNTerm` (Linux). Có thư mục `data` cạnh file chạy thì app dùng thư mục đó.
-- Mật khẩu nằm trong kho của hệ điều hành: Windows Credential Manager, macOS Keychain hoặc Linux Secret Service. Không ghi vào file phiên.
-- App ghi nhớ khóa SSH và chứng chỉ RDP của từng máy, cảnh báo khi chúng thay đổi.
+[MIT](LICENSE). Libraries used are listed in [THIRD_PARTY.md](THIRD_PARTY.md).
 
-## Giấy phép
-
-MIT. Các thư viện chính: Tauri, russh, IronRDP, xterm.js, CodeMirror, Svelte.
-Dự án độc lập, không liên quan tới Mobatek hay MobaXterm.
+DevQN Term is not affiliated with MobaXterm, PuTTY, Microsoft or the other products named here.

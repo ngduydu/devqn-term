@@ -1,53 +1,174 @@
-//! Kết nối SSH: xác minh khóa server, đăng nhập, mở terminal và SFTP.
-use std::{sync::Arc, time::Duration};
-use anyhow::{Result, anyhow, bail};
-use russh::{ChannelMsg, client::{self, Handle, KeyboardInteractiveAuthResponse}, keys::{HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate, load_secret_key}};
+//! SSH connections: verifies the server key, signs in, opens terminals and SFTP.
+use crate::{
+    ask::{AskFn, AskKind, ask},
+    term::{Flow, TermCmd},
+    trust::{Trust, TrustStore},
+    tunnel::Backward,
+    x11,
+};
+use anyhow::{Context, Result, anyhow, bail};
+use russh::{
+    Channel, ChannelMsg, ChannelOpenFailure,
+    client::{self, Handle, KeyboardInteractiveAuthResponse},
+    keys::{
+        HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate,
+        agent::{
+            AgentIdentity,
+            client::{AgentClient, AgentStream},
+        },
+        load_secret_key,
+    },
+};
 use russh_sftp::client::SftpSession;
+use std::{sync::Arc, time::Duration};
 use tokio::sync::mpsc;
-use crate::{ask::{AskFn, AskKind, ask}, term::{Flow, TermCmd}, trust::{Trust, TrustStore}};
 
 #[derive(Clone)]
-pub struct Target { pub host: String, pub port: u16, pub user: String, pub key_path: String }
+pub struct Target {
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    pub key_path: String,
+}
 
-pub struct Verifier { who: String, trust: Arc<TrustStore>, ask: AskFn }
+pub struct Verifier {
+    who: String,
+    trust: Arc<TrustStore>,
+    ask: AskFn,
+    back: Arc<Backward>,
+}
 
 impl client::Handler for Verifier {
     type Error = anyhow::Error;
 
     async fn check_server_key(&mut self, key: &PublicKeyOrCertificate) -> Result<bool> {
-        let PublicKeyOrCertificate::PublicKey { key, .. } = key else { bail!("Server dùng chứng chỉ SSH, app chưa hỗ trợ.") };
+        let PublicKeyOrCertificate::PublicKey { key, .. } = key else {
+            bail!(t!("The server uses an SSH host certificate, which is not supported yet."))
+        };
         let print = format!("{} {}", key.algorithm(), key.fingerprint(HashAlg::Sha256));
         let state = self.trust.check(&self.who, &print)?;
         let host = self.who.trim_start_matches("ssh ");
         let ok = match state {
             Trust::Known => return Ok(true),
-            Trust::New => ask(&self.ask, AskKind::Confirm, format!("Lần đầu kết nối {host}"), format!("Khóa của server:\n{print}\n\nTin server này và ghi nhớ?"), false).await,
-            Trust::Changed => ask(&self.ask, AskKind::Danger, format!("Khóa của {host} đã khác lần trước"),
-                format!("Server có thể vừa được cài lại, nhưng cũng có thể có kẻ đứng giữa để lấy mật khẩu. Chỉ tiếp tục nếu bạn biết chắc server mới đổi.\n\nKhóa mới:\n{print}"), false).await,
+            Trust::New => ask(&self.ask, AskKind::Confirm, t!("First connection to {0}", host), t!("Server key:\n{0}\n\nTrust this server and remember it?", print), false).await,
+            Trust::Changed => ask(&self.ask, AskKind::Danger, t!("The key of {0} has changed", host),
+                t!("The server may have been reinstalled, but someone could also be intercepting the connection to steal your password. Continue only if you know the server changed.\n\nNew key:\n{0}", print), false).await,
         }.is_some();
-        if ok { self.trust.trust(&self.who, &print)? }
+        if ok {
+            self.trust.trust(&self.who, &print)?
+        }
         Ok(ok)
+    }
+
+    async fn server_channel_open_forwarded_tcpip(
+        &mut self,
+        ch: Channel<client::Msg>,
+        _: &str,
+        port: u32,
+        _: &str,
+        _: u32,
+        reply: client::ChannelOpenHandle,
+        _: &mut client::Session,
+    ) -> Result<()> {
+        let to = self.back.remote.lock().unwrap().get(&port).cloned();
+        tokio::spawn(async move {
+            let Some((host, port)) = to else {
+                return reply.reject(ChannelOpenFailure::AdministrativelyProhibited).await;
+            };
+            match tokio::net::TcpStream::connect((host, port)).await {
+                Ok(mut s) => {
+                    reply.accept().await;
+                    let _ = tokio::io::copy_bidirectional(&mut s, &mut ch.into_stream()).await;
+                }
+                Err(_) => reply.reject(ChannelOpenFailure::ConnectFailed).await,
+            }
+        });
+        Ok(())
+    }
+
+    async fn server_channel_open_x11(
+        &mut self,
+        ch: Channel<client::Msg>,
+        _: &str,
+        _: u32,
+        reply: client::ChannelOpenHandle,
+        _: &mut client::Session,
+    ) -> Result<()> {
+        if !*self.back.x11.lock().unwrap() {
+            reply.reject(ChannelOpenFailure::AdministrativelyProhibited).await;
+            return Ok(());
+        }
+        tokio::spawn(async move {
+            match x11::connect().await {
+                Ok(mut s) => {
+                    reply.accept().await;
+                    let _ = tokio::io::copy_bidirectional(&mut s, &mut ch.into_stream()).await;
+                }
+                Err(_) => reply.reject(ChannelOpenFailure::ConnectFailed).await,
+            }
+        });
+        Ok(())
     }
 }
 
-pub struct Connected { pub handle: Handle<Verifier>, /** Mật khẩu người dùng vừa chọn lưu. */ pub save: Option<String>, pub password: Option<String> }
+pub struct Connected {
+    pub back: Arc<Backward>,
+    pub handle: Handle<Verifier>,
+    /** The password the user just chose to save. */
+    pub save: Option<String>,
+    pub password: Option<String>,
+}
 
-pub async fn connect(t: &Target, saved: Option<String>, can_save: bool, trust: Arc<TrustStore>, asker: AskFn) -> Result<Connected> {
-    let tcp = tokio::time::timeout(Duration::from_secs(15), tokio::net::TcpStream::connect((t.host.as_str(), t.port))).await
-        .map_err(|_| anyhow!("Hết thời gian chờ. Kiểm tra IP, port và VPN."))?
+pub async fn dial(host: &str, port: u16) -> Result<tokio::net::TcpStream> {
+    let s = tokio::time::timeout(Duration::from_secs(15), tokio::net::TcpStream::connect((host, port)))
+        .await
+        .map_err(|_| anyhow!(t!("Timed out reaching {0}:{1}. Check the address, port and VPN.", host, port)))?
         .map_err(|e| match e.kind() {
-            std::io::ErrorKind::ConnectionRefused => anyhow!("Server từ chối kết nối. Kiểm tra port và dịch vụ SSH."),
-            _ => anyhow!("Không kết nối được: {e}"),
+            std::io::ErrorKind::ConnectionRefused => {
+                anyhow!(t!("{0} refused the connection on port {1}. Check the port and the service.", host, port))
+            }
+            _ => anyhow!(t!("Could not connect to {0}:{1}: {2}", host, port, e)),
         })?;
+    let _ = s.set_nodelay(true);
+    Ok(s)
+}
+
+/// A TCP connection, or a channel through another SSH session.
+pub trait Stream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
+impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> Stream for T {}
+
+pub async fn dial_via(via: Option<&Handle<Verifier>>, host: &str, port: u16) -> Result<Box<dyn Stream>> {
+    Ok(match via {
+        None => Box::new(dial(host, port).await?),
+        Some(h) => Box::new(
+            h.channel_open_direct_tcpip(host, port.into(), "127.0.0.1", 0)
+                .await
+                .with_context(|| t!("The jump host could not reach {0}:{1}", host, port))?
+                .into_stream(),
+        ),
+    })
+}
+
+pub async fn connect(
+    t: &Target,
+    saved: Option<String>,
+    can_save: bool,
+    trust: Arc<TrustStore>,
+    asker: AskFn,
+    via: Option<&Handle<Verifier>>,
+) -> Result<Connected> {
+    let tcp = dial_via(via, &t.host, t.port).await?;
+    let back = Arc::new(Backward::default());
     let mut config = client::Config::default();
     config.keepalive_interval = Some(Duration::from_secs(30));
     config.keepalive_max = 3;
     config.nodelay = true;
-    let v = Verifier { who: format!("ssh {}:{}", t.host, t.port), trust, ask: asker.clone() };
-    let mut h = client::connect_stream(Arc::new(config), tcp, v).await.map_err(|e| match e.downcast_ref::<russh::Error>() {
-        Some(russh::Error::UnknownKey) => anyhow!("Đã dừng vì khóa của server chưa được tin."),
-        _ => anyhow!("Bắt tay SSH thất bại: {e}"),
-    })?;
+    let v = Verifier { who: format!("ssh {}:{}", t.host, t.port), trust, ask: asker.clone(), back: back.clone() };
+    let mut h =
+        client::connect_stream(Arc::new(config), tcp, v).await.map_err(|e| match e.downcast_ref::<russh::Error>() {
+            Some(russh::Error::UnknownKey) => anyhow!(t!("Stopped because the server key was not trusted.")),
+            _ => anyhow!(t!("SSH handshake failed: {0}", e)),
+        })?;
 
     let mut pass = saved;
     let mut save = None;
@@ -55,10 +176,16 @@ pub async fn connect(t: &Target, saved: Option<String>, can_save: bool, trust: A
         let key = loop {
             match load_secret_key(&t.key_path, pass.as_deref()) {
                 Ok(k) => break k,
-                Err(russh::keys::Error::IO(e)) => bail!("Không đọc được file private key: {e}"),
+                Err(russh::keys::Error::IO(e)) => bail!(t!("Cannot read the private key file: {0}", e)),
                 Err(e) => {
-                    let title = if pass.is_none() { "Passphrase của private key" } else { "Không mở được private key, nhập lại passphrase" };
-                    let r = ask(&asker, AskKind::Password, title, format!("{}\n{e}", t.key_path), can_save).await.ok_or_else(|| anyhow!("Đã hủy."))?;
+                    let title = if pass.is_none() {
+                        t!("Private key passphrase")
+                    } else {
+                        t!("Could not unlock the private key, try the passphrase again")
+                    };
+                    let r = ask(&asker, AskKind::Password, title, format!("{}\n{e}", t.key_path), can_save)
+                        .await
+                        .ok_or_else(|| anyhow!(t!("Cancelled.")))?;
                     save = r.save.then(|| r.text.clone());
                     pass = Some(r.text);
                 }
@@ -66,43 +193,93 @@ pub async fn connect(t: &Target, saved: Option<String>, can_save: bool, trust: A
         };
         let hash = h.best_supported_rsa_hash().await?.flatten();
         if h.authenticate_publickey(&t.user, PrivateKeyWithHashAlg::new(Arc::new(key), hash)).await?.success() {
-            return Ok(Connected { handle: h, save, password: pass });
+            return Ok(Connected { back, handle: h, save, password: pass });
         }
-        // Server có thể cần thêm OTP sau khi nhận key
-        if interactive(&mut h, &t.user, None, &asker).await? { return Ok(Connected { handle: h, save, password: pass }) }
-        bail!("Server không nhận private key này cho user {}.", t.user);
+        // The server may want a one-time code after the key
+        if interactive(&mut h, &t.user, None, &asker).await? {
+            return Ok(Connected { back, handle: h, save, password: pass });
+        }
+        bail!(t!("The server did not accept this private key for user {0}.", t.user));
+    }
+
+    if pass.is_none() && agent_sign_in(&mut h, &t.user).await {
+        return Ok(Connected { back, handle: h, save, password: None });
     }
 
     for attempt in 0..3 {
         if pass.is_none() {
-            let title = if attempt == 0 { "Nhập mật khẩu" } else { "Sai user hoặc mật khẩu, nhập lại" };
-            let r = ask(&asker, AskKind::Password, title, format!("{}@{}", t.user, t.host), can_save).await.ok_or_else(|| anyhow!("Đã hủy."))?;
+            let title =
+                if attempt == 0 { t!("Enter the password") } else { t!("Wrong user name or password, try again") };
+            let r = ask(&asker, AskKind::Password, title, format!("{}@{}", t.user, t.host), can_save)
+                .await
+                .ok_or_else(|| anyhow!(t!("Cancelled.")))?;
             save = r.save.then(|| r.text.clone());
             pass = Some(r.text);
         }
         let p = pass.take().unwrap_or_default();
-        // Server ngắt kết nối sau quá nhiều lần sai: cũng là đăng nhập bị từ chối
+        // Servers hang up after too many wrong passwords: that is a refused sign-in too
         let ok = match h.authenticate_password(&t.user, &p).await {
             Ok(client::AuthResult::Success) => true,
             Ok(client::AuthResult::Failure { remaining_methods, .. }) => {
-                remaining_methods.contains(&russh::MethodKind::KeyboardInteractive) && match interactive(&mut h, &t.user, Some(&p), &asker).await {
-                    Ok(ok) => ok,
-                    Err(_) if h.is_closed() => break,
-                    Err(e) => return Err(e),
-                }
+                remaining_methods.contains(&russh::MethodKind::KeyboardInteractive)
+                    && match interactive(&mut h, &t.user, Some(&p), &asker).await {
+                        Ok(ok) => ok,
+                        Err(_) if h.is_closed() => break,
+                        Err(e) => return Err(e),
+                    }
             }
             Err(_) if attempt > 0 || h.is_closed() => break,
             Err(e) => return Err(e.into()),
         };
         if ok {
-            return Ok(Connected { handle: h, save, password: Some(p) });
+            return Ok(Connected { back, handle: h, save, password: Some(p) });
         }
         save = None;
     }
-    bail!("Đăng nhập bị từ chối: sai user hoặc mật khẩu.")
+    bail!(t!("Sign-in refused: wrong user name or password."))
 }
 
-/// Đăng nhập kiểu hỏi đáp (OTP). Câu hỏi mật khẩu đầu tiên tự trả lời bằng `password`.
+/// Every SSH agent of this computer: OpenSSH and Pageant on Windows, `SSH_AUTH_SOCK` elsewhere.
+async fn agents() -> Vec<AgentClient<Box<dyn AgentStream + Send + Unpin>>> {
+    let mut found = Vec::new();
+    #[cfg(windows)]
+    {
+        if let Ok(a) = AgentClient::connect_named_pipe(r"\\.\pipe\openssh-ssh-agent").await {
+            found.push(a.dynamic());
+        }
+        if let Ok(a) = AgentClient::connect_pageant().await {
+            found.push(a.dynamic());
+        }
+    }
+    #[cfg(unix)]
+    if let Ok(a) = AgentClient::connect_env().await {
+        found.push(a.dynamic());
+    }
+    found
+}
+
+/// Offers the keys of the SSH agent. Only a few, because servers hang up after about six refused attempts
+/// and the password still has to fit in.
+async fn agent_sign_in(h: &mut Handle<Verifier>, user: &str) -> bool {
+    let hash = h.best_supported_rsa_hash().await.ok().flatten().flatten();
+    let mut left = 3;
+    for mut agent in agents().await {
+        let list = tokio::time::timeout(Duration::from_secs(3), agent.request_identities()).await;
+        for id in list.ok().and_then(Result::ok).unwrap_or_default() {
+            let AgentIdentity::PublicKey { key, .. } = id else { continue };
+            if left == 0 || h.is_closed() {
+                return false;
+            }
+            left -= 1;
+            if h.authenticate_publickey_with(user, key, hash, &mut agent).await.is_ok_and(|r| r.success()) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Keyboard-interactive sign-in (one-time codes). The first password prompt is answered with `password`.
 async fn interactive(h: &mut Handle<Verifier>, user: &str, password: Option<&str>, asker: &AskFn) -> Result<bool> {
     let (mut password, mut used) = (password, false);
     let mut r = h.authenticate_keyboard_interactive_start(user, None).await?;
@@ -114,11 +291,22 @@ async fn interactive(h: &mut Handle<Verifier>, user: &str, password: Option<&str
                 let mut out = vec![];
                 for p in prompts {
                     let is_pass = p.prompt.to_lowercase().contains("password");
-                    if is_pass && let Some(x) = password.take() { out.push(x.to_string()); used = true; continue }
-                    // Server hỏi lại đúng câu vừa trả lời: mật khẩu sai
-                    if is_pass && used { return Ok(false) }
+                    if is_pass && let Some(x) = password.take() {
+                        out.push(x.to_string());
+                        used = true;
+                        continue;
+                    }
+                    // Asked again after answering: the password was wrong
+                    if is_pass && used {
+                        return Ok(false);
+                    }
                     let kind = if p.echo { AskKind::Text } else { AskKind::Password };
-                    out.push(ask(asker, kind, p.prompt.trim(), instructions.as_str(), false).await.ok_or_else(|| anyhow!("Đã hủy."))?.text);
+                    out.push(
+                        ask(asker, kind, p.prompt.trim(), instructions.as_str(), false)
+                            .await
+                            .ok_or_else(|| anyhow!(t!("Cancelled.")))?
+                            .text,
+                    );
                 }
                 r = h.authenticate_keyboard_interactive_respond(out).await?;
             }
@@ -127,13 +315,27 @@ async fn interactive(h: &mut Handle<Verifier>, user: &str, password: Option<&str
     Ok(false)
 }
 
-/// Chạy shell tới khi phiên kết thúc.
-pub async fn shell(h: &Handle<Verifier>, cols: u16, rows: u16, mut rx: mpsc::UnboundedReceiver<TermCmd>, flow: Flow) -> Result<()> {
+/// Runs the shell until the session ends.
+pub async fn shell(
+    h: &Handle<Verifier>,
+    x11_cookie: Option<String>,
+    startup: &str,
+    cols: u16,
+    rows: u16,
+    mut rx: mpsc::UnboundedReceiver<TermCmd>,
+    flow: Flow,
+) -> Result<()> {
     let ch = h.channel_open_session().await?;
     ch.request_pty(false, "xterm-256color", cols.into(), rows.into(), 0, 0, &[]).await?;
+    if let Some(c) = x11_cookie {
+        ch.request_x11(false, false, x11::PROTOCOL, c, 0).await?
+    }
     ch.request_shell(false).await?;
+    if !startup.trim().is_empty() {
+        ch.data_bytes(format!("{}\n", startup.trim()).into_bytes()).await?
+    }
     let (mut read, write) = ch.split();
-    // Hai chiều chạy riêng: màn hình nghẽn thì vẫn gõ Ctrl+C được
+    // Both directions run independently, so Ctrl+C works even while the screen is flooded
     let input = async {
         while let Some(c) = rx.recv().await {
             match c {
@@ -163,3 +365,34 @@ pub async fn sftp(h: &Handle<Verifier>) -> Result<SftpSession> {
     ch.request_subsystem(true, "sftp").await?;
     Ok(SftpSession::new(ch.into_stream()).await?)
 }
+
+/// Runs one command and returns its output, without a terminal.
+pub async fn exec(h: &Handle<Verifier>, cmd: &str) -> Result<String> {
+    Ok(exec_status(h, cmd, Duration::from_secs(12)).await?.0)
+}
+
+/// The output and the exit code.
+pub async fn exec_status(h: &Handle<Verifier>, cmd: &str, limit: Duration) -> Result<(String, Option<u32>)> {
+    tokio::time::timeout(limit, async {
+        let mut ch = h.channel_open_session().await?;
+        ch.exec(true, cmd).await?;
+        let (mut out, mut code) = (vec![], None);
+        while let Some(m) = ch.wait().await {
+            match m {
+                ChannelMsg::Data { data } if out.len() < 1 << 20 => out.extend_from_slice(&data),
+                ChannelMsg::ExitStatus { exit_status } => code = Some(exit_status),
+                ChannelMsg::Close => break,
+                _ => {}
+            }
+        }
+        Ok((String::from_utf8_lossy(&out).into_owned(), code))
+    })
+    .await
+    .map_err(|_| anyhow!(t!("The server took too long to answer.")))?
+}
+
+/// Numbers for the monitoring bar. Reads /proc, so Linux only.
+pub const STATS: &str = "[ -r /proc/stat ] || exit 1; cat /proc/loadavg /proc/uptime; grep -c ^processor /proc/cpuinfo; head -n1 /proc/stat; grep -E '^(MemTotal|MemAvailable|MemFree|SwapTotal|SwapFree):' /proc/meminfo; echo =disk; df -Pk / 2>/dev/null | tail -n1; echo =net; tail -n +3 /proc/net/dev; echo =who; who 2>/dev/null | wc -l";
+
+/// The current folder of the tab's shell: the process with a terminal that shares our parent.
+pub const CWD: &str = r#"for d in /proc/[0-9]*; do read -r l < "$d/stat" || continue; l=${l##*) }; set -- $l; if [ "$2" = "$PPID" ] && [ "$5" != 0 ]; then readlink "$d/cwd"; exit; fi; done 2>/dev/null"#;

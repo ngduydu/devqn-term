@@ -16,6 +16,7 @@ jobs:
       - run: rustup update stable
       - run: npm ci
       - run: npm run check
+      - run: npm run locales
       - run: npm run build
       - run: cargo test --lib
         working-directory: src-tauri

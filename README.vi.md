@@ -1,0 +1,30 @@
+# DevQN Term
+
+Một cửa sổ cho mọi server: SSH, RDP, SFTP, FTP, VNC, Telnet, serial và terminal trên máy.
+Miễn phí, mã nguồn mở (MIT), không giới hạn số phiên. Dùng cho Windows, macOS và Linux.
+
+[English](README.md)
+
+## Có gì
+
+- Phiên xếp theo thư mục, kéo thả, đánh dấu màu (ví dụ PROD màu đỏ), ghi chú
+- `Ctrl+Shift+P` tìm mọi phiên, tab và lệnh, gõ không dấu cũng ra
+- SSH kèm khung file, sửa file ngay trên server, thanh CPU/RAM/ổ đĩa/mạng, tunnel, đi qua máy trung gian, tự kết nối lại
+- Gõ vào mọi tab SSH cùng lúc, hoặc chạy một lệnh trên nhiều server rồi xem kết quả từng máy
+- Lệnh mẫu có ô hỏi giá trị `{{tên}}`, ghi lại thao tác gõ
+- RDP trên Windows dùng chính bộ Remote Desktop có sẵn của Windows; macOS và Linux dùng IronRDP
+- VNC, FTP/FTPS, Telnet, serial, PowerShell, CMD, WSL
+- Quét port, tra DNS, ping, traceroute, bật máy từ xa, tạo SSH key và cài lên server
+- Chia 2 hoặc 4 khung, giao diện sáng/tối, tiếng Việt và tiếng Anh
+
+## Nhập phiên từ tool khác
+
+MobaXterm, PuTTY, KiTTY, WinSCP, mRemoteNG, RDCMan, FileZilla, Xshell, SecureCRT, Remmina, electerm, `~/.ssh/config`, `.rdp`, CSV.
+
+App chỉ đọc tên, thư mục, host, port, user và đường dẫn key. **Không đọc mật khẩu đã lưu.**
+
+## Bảo mật
+
+Mật khẩu nằm trong kho mật khẩu của hệ điều hành, chỉ lưu khi bạn chọn. App không gửi dữ liệu đi đâu ngoài các server bạn mở.
+
+Cách build và đóng góp: xem [README.md](README.md) và [CONTRIBUTING.md](CONTRIBUTING.md) (tiếng Anh).

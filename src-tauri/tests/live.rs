@@ -1,6 +1,22 @@
-//! Chạy với server thật. Bỏ qua nếu không đặt DQT_SSH / DQT_RDP (user:matkhau@host:port); DQT_KEY là private key.
-use std::{path::Path, sync::{Arc, Mutex, atomic::{AtomicUsize, Ordering}}, time::Duration};
-use devqn_term::{ask::{AskFn, AskKind, Reply}, files::{self, Progress}, rdp, ssh::{self, Target}, term::{Flow, TermCmd}, trust::TrustStore};
+//! Tests against real servers. Each one is skipped unless its variable is set:
+//! DQT_SSH, DQT_RDP and DQT_FTP (user:password@host:port), DQT_FTPS=1 for TLS, DQT_KEY (path of a private key),
+//! DQT_AGENT=1 to sign in with the running SSH agent.
+use devqn_term::{
+    ask::{AskFn, AskKind, Reply},
+    files::{self, Progress},
+    rdp,
+    ssh::{self, Target},
+    term::{Flow, TermCmd},
+    trust::TrustStore,
+};
+use std::{
+    path::Path,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
 use tokio_util::sync::CancellationToken;
 
 fn parse(var: &str) -> Option<(String, String, String, u16)> {
@@ -11,11 +27,29 @@ fn parse(var: &str) -> Option<(String, String, String, u16)> {
     Some((u.into(), p.into(), h.into(), port.parse().ok()?))
 }
 fn asker(pass: Option<String>, trust: bool, n: Arc<AtomicUsize>) -> AskFn {
-    Arc::new(move |k, _, _, _| { n.fetch_add(1, Ordering::SeqCst); match k {
-        AskKind::Confirm => trust.then(|| Reply { text: String::new(), save: false }),
-        AskKind::Password => pass.clone().map(|text| Reply { text, save: false }), _ => None } })
+    Arc::new(move |k, _, _, _| {
+        n.fetch_add(1, Ordering::SeqCst);
+        match k {
+            AskKind::Confirm => trust.then(|| Reply { text: String::new(), save: false }),
+            AskKind::Password => pass.clone().map(|text| Reply { text, save: false }),
+            _ => None,
+        }
+    })
 }
-fn key(t: &(String, String, String, u16)) -> Target { Target { host: t.2.clone(), port: t.3, user: t.0.clone(), key_path: std::env::var("DQT_KEY").unwrap() } }
+fn key(t: &(String, String, String, u16)) -> Target {
+    Target { host: t.2.clone(), port: t.3, user: t.0.clone(), key_path: std::env::var("DQT_KEY").unwrap() }
+}
+
+/// Uses the keys of the running agent (`SSH_AUTH_SOCK`) and must not ask for anything but trust.
+#[tokio::test(flavor = "multi_thread")]
+async fn ssh_agent_signs_in() {
+    let (Some(t), Ok(_)) = (parse("DQT_SSH"), std::env::var("DQT_AGENT")) else { return };
+    let d = tempfile::tempdir().unwrap();
+    let to = Target { key_path: String::new(), ..key(&t) };
+    let trust = Arc::new(TrustStore::new(d.path()));
+    let ask = asker(None, true, Arc::new(AtomicUsize::new(0)));
+    ssh::connect(&to, None, false, trust, ask, None).await.unwrap();
+}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn ssh_shell_sftp_and_host_key() {
@@ -23,57 +57,89 @@ async fn ssh_shell_sftp_and_host_key() {
     let d = tempfile::tempdir().unwrap();
     let trust = Arc::new(TrustStore::new(d.path()));
     let n = Arc::new(AtomicUsize::new(0));
-    assert!(ssh::connect(&key(&t), None, false, trust.clone(), asker(None, false, n.clone())).await.err().unwrap().to_string().contains("chưa được tin"));
-    let c = ssh::connect(&key(&t), None, false, trust.clone(), asker(None, true, n.clone())).await.unwrap();
+    assert!(
+        ssh::connect(&key(&t), None, false, trust.clone(), asker(None, false, n.clone()), None)
+            .await
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("not trusted")
+    );
+    let c = ssh::connect(&key(&t), None, false, trust.clone(), asker(None, true, n.clone()), None).await.unwrap();
     assert_eq!(n.load(Ordering::SeqCst), 2);
-    // Lần sau không hỏi lại
-    let _ = ssh::connect(&key(&t), None, false, trust.clone(), asker(None, false, n.clone())).await.unwrap();
+    // A known host must not ask again
+    let _ = ssh::connect(&key(&t), None, false, trust.clone(), asker(None, false, n.clone()), None).await.unwrap();
     assert_eq!(n.load(Ordering::SeqCst), 2);
 
-    // Nhiều dữ liệu, có báo nhận, không mất byte nào
+    // A lot of output, acknowledged as it arrives, without losing a byte
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let got = Arc::new(Mutex::new(Vec::new()));
     let (g, slot) = (got.clone(), Arc::new(Mutex::new(None::<Flow>)));
     let s2 = slot.clone();
-    let flow = Flow::new(Arc::new(move |b: Vec<u8>| { let n = b.len(); g.lock().unwrap().extend(b); if let Some(f) = &*s2.lock().unwrap() { f.ack(n) } }));
+    let flow = Flow::new(Arc::new(move |b: Vec<u8>| {
+        let n = b.len();
+        g.lock().unwrap().extend(b);
+        if let Some(f) = &*s2.lock().unwrap() {
+            f.ack(n)
+        }
+    }));
     *slot.lock().unwrap() = Some(flow.clone());
     tx.send(TermCmd::Resize(133, 41)).ok();
-    tx.send(TermCmd::Data("sleep 0.3; stty size; echo tiếng-Việt; seq 1 600000 | md5sum; seq 1 600000; exit\n".into())).ok();
-    tokio::time::timeout(Duration::from_secs(60), ssh::shell(&c.handle, 80, 24, rx, flow)).await.unwrap().unwrap();
+    tx.send(TermCmd::Data("sleep 0.3; stty size; echo tiếng-Việt; seq 1 600000 | md5sum; seq 1 600000; exit\n".into()))
+        .ok();
+    tokio::time::timeout(Duration::from_secs(60), ssh::shell(&c.handle, None, "", 80, 24, rx, flow))
+        .await
+        .unwrap()
+        .unwrap();
     let out = String::from_utf8(got.lock().unwrap().clone()).unwrap();
     assert!(out.contains("41 133") && out.contains("tiếng-Việt"));
     assert_eq!(out.lines().filter(|l| l.trim().parse::<u32>().is_ok()).count(), 600000);
 
-    let s = ssh::sftp(&c.handle).await.unwrap();
-    let (src, remote, back) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let s = files::Fs::Sftp(Arc::new(ssh::sftp(&c.handle).await.unwrap()));
+    let (src, remote, back) =
+        (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let data: Vec<u8> = (0..20_000_000u32).map(|i| (i.wrapping_mul(2654435761) >> 24) as u8).collect();
     std::fs::create_dir(src.path().join("tệp")).unwrap();
     std::fs::write(src.path().join("tệp/ảnh.bin"), &data).unwrap();
     let r = remote.path().to_str().unwrap();
     let quiet = |_: &str, _: u64, _: u64| {};
     let t0 = std::time::Instant::now();
-    files::upload(&s, &src.path().join("tệp"), r, &mut Progress::new(&quiet, CancellationToken::new())).await.unwrap();
+    s.upload(&src.path().join("tệp"), r, &mut Progress::new(&quiet, CancellationToken::new())).await.unwrap();
     let up = t0.elapsed();
-    files::download(&s, &format!("{r}/tệp"), true, &back.path().join("về"), &mut Progress::new(&quiet, CancellationToken::new())).await.unwrap();
-    eprintln!("20 MB lên {up:?}, xuống {:?}", t0.elapsed() - up);
+    s.download(
+        &format!("{r}/tệp"),
+        true,
+        &back.path().join("về"),
+        &mut Progress::new(&quiet, CancellationToken::new()),
+    )
+    .await
+    .unwrap();
+    eprintln!("20 MB up {up:?}, down {:?}", t0.elapsed() - up);
     assert!(std::fs::read(back.path().join("về/ảnh.bin")).unwrap() == data);
-    // Dừng giữa chừng không để lại file dở
+    // Stopping halfway leaves no partial file
     let stop = CancellationToken::new();
     let s2 = stop.clone();
     let cut = move |_: &str, _: u64, _: u64| s2.cancel();
-    assert!(files::download(&s, &format!("{r}/tệp/ảnh.bin"), false, &back.path().join("dở"), &mut Progress::new(&cut, stop)).await.is_err());
+    assert!(
+        s.download(&format!("{r}/tệp/ảnh.bin"), false, &back.path().join("dở"), &mut Progress::new(&cut, stop))
+            .await
+            .is_err()
+    );
     assert_eq!(std::fs::read_dir(back.path()).unwrap().count(), 1);
-    // Sửa file giữ nguyên quyền
+    // Editing keeps the permissions
     let f = format!("{r}/a.sh");
     std::fs::write(&f, "cũ dài hơn").unwrap();
     std::process::Command::new("chmod").args(["750", &f]).status().unwrap();
-    assert_eq!(files::read_text(&s, &f).await.unwrap(), "cũ dài hơn");
-    files::write_text(&s, &f, "mới").await.unwrap();
+    assert_eq!(s.read_text(&f).await.unwrap(), "cũ dài hơn");
+    s.write_text(&f, "mới").await.unwrap();
     assert_eq!(std::fs::read_to_string(&f).unwrap(), "mới");
     assert!(std::process::Command::new("test").args(["-x", &f]).status().unwrap().success());
-    // Xóa thư mục không đi theo symlink
-    std::process::Command::new("ln").args(["-s", back.path().to_str().unwrap(), &format!("{r}/tệp/lk")]).status().unwrap();
-    files::remove(&s, &format!("{r}/tệp"), true).await.unwrap();
+    // Deleting a folder does not follow symlinks
+    std::process::Command::new("ln")
+        .args(["-s", back.path().to_str().unwrap(), &format!("{r}/tệp/lk")])
+        .status()
+        .unwrap();
+    s.remove(&format!("{r}/tệp"), true).await.unwrap();
     assert!(!Path::new(&format!("{r}/tệp")).exists() && back.path().join("về/ảnh.bin").exists());
 }
 
@@ -84,10 +150,19 @@ async fn ssh_password() {
     let trust = Arc::new(TrustStore::new(d.path()));
     let target = Target { host: t.2, port: t.3, user: t.0, key_path: String::new() };
     let n = Arc::new(AtomicUsize::new(0));
-    // Mật khẩu đã lưu bị sai thì hỏi lại
-    let c = ssh::connect(&target, Some("sai".into()), true, trust.clone(), asker(Some(t.1), true, n.clone())).await.unwrap();
+    // A wrong saved password asks again
+    let c = ssh::connect(&target, Some("sai".into()), true, trust.clone(), asker(Some(t.1), true, n.clone()), None)
+        .await
+        .unwrap();
     assert!(c.password.is_some() && c.save.is_none());
-    assert!(ssh::connect(&target, None, true, trust, asker(Some("sai".into()), true, n)).await.err().unwrap().to_string().contains("từ chối"));
+    assert!(
+        ssh::connect(&target, None, true, trust, asker(Some("sai".into()), true, n), None)
+            .await
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("refused")
+    );
 }
 
 #[test]
@@ -101,31 +176,199 @@ fn rdp_draws_types_and_resizes() {
     let slot = Arc::new(Mutex::new(None::<rdp::Session>));
     let s2 = slot.clone();
     let n = Arc::new(AtomicUsize::new(0));
-    let s = rdp::start(rdp::Options { host, port, user, password, width: 1024, height: 768, scale: 100 }, trust, asker(None, true, n.clone()), Arc::new(move |f: Vec<u8>| {
-        let v: Vec<usize> = f[..12].chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]]) as usize).collect();
-        let mut s = sc.lock().unwrap();
-        if (s.0, s.1) != (v[4], v[5]) { *s = (v[4], v[5], vec![0; v[4] * v[5] * 4]) }
-        for y in 0..v[3] { let (a, b) = (((v[1] + y) * v[4] + v[0]) * 4, 12 + y * v[2] * 4); s.2[a..a + v[2] * 4].copy_from_slice(&f[b..b + v[2] * 4]) }
-        drop(s);
-        if let Some(x) = &*s2.lock().unwrap() { x.ack() }
-    }), Arc::new(move |e| l.lock().unwrap().push(format!("{e:?}"))), None).unwrap();
+    let s = rdp::start(
+        rdp::Options { host, port, user, password, width: 1024, height: 768, scale: 100 },
+        trust,
+        asker(None, true, n.clone()),
+        Arc::new(move |f: Vec<u8>| {
+            let v: Vec<usize> = f[..12].chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]]) as usize).collect();
+            let mut s = sc.lock().unwrap();
+            if (s.0, s.1) != (v[4], v[5]) {
+                *s = (v[4], v[5], vec![0; v[4] * v[5] * 4])
+            }
+            for y in 0..v[3] {
+                let (a, b) = (((v[1] + y) * v[4] + v[0]) * 4, 12 + y * v[2] * 4);
+                s.2[a..a + v[2] * 4].copy_from_slice(&f[b..b + v[2] * 4])
+            }
+            drop(s);
+            if let Some(x) = &*s2.lock().unwrap() {
+                x.ack()
+            }
+        }),
+        Arc::new(move |e| l.lock().unwrap().push(format!("{e:?}"))),
+        None,
+    )
+    .unwrap();
     *slot.lock().unwrap() = Some(s.clone());
-    let save = |name: &str| { let s = screen.lock().unwrap(); if let Ok(d) = std::env::var("DQT_OUT") { let mut b = format!("P6 {} {} 255\n", s.0, s.1).into_bytes(); b.extend(s.2.chunks(4).flat_map(|p| [p[0], p[1], p[2]])); std::fs::write(format!("{d}/{name}.ppm"), b).unwrap() } };
+    let save = |name: &str| {
+        let s = screen.lock().unwrap();
+        if let Ok(d) = std::env::var("DQT_OUT") {
+            let mut b = format!("P6 {} {} 255\n", s.0, s.1).into_bytes();
+            b.extend(s.2.chunks(4).flat_map(|p| [p[0], p[1], p[2]]));
+            std::fs::write(format!("{d}/{name}.ppm"), b).unwrap()
+        }
+    };
     std::thread::sleep(Duration::from_secs(12));
     save("rdp1");
-    s.input(vec![rdp::Input::Button { b: 0, down: true, x: 200, y: 150 }, rdp::Input::Button { b: 0, down: false, x: 200, y: 150 }]);
+    s.input(vec![
+        rdp::Input::Button { b: 0, down: true, x: 200, y: 150 },
+        rdp::Input::Button { b: 0, down: false, x: 200, y: 150 },
+    ]);
     // l s Enter
-    for k in [0x26, 0x1F, 0x1C] { s.input(vec![rdp::Input::Key { code: k, down: true }, rdp::Input::Key { code: k, down: false }]); std::thread::sleep(Duration::from_millis(100)); }
+    for k in [0x26, 0x1F, 0x1C] {
+        s.input(vec![rdp::Input::Key { code: k, down: true }, rdp::Input::Key { code: k, down: false }]);
+        std::thread::sleep(Duration::from_millis(100));
+    }
     std::thread::sleep(Duration::from_secs(2));
     save("rdp2");
     s.resize(1301, 700, 100);
     std::thread::sleep(Duration::from_secs(10));
     save("rdp3");
-    let size = { let s = screen.lock().unwrap(); (s.0, s.1) };
+    let size = {
+        let s = screen.lock().unwrap();
+        (s.0, s.1)
+    };
     s.close();
     std::thread::sleep(Duration::from_secs(2));
     let log = log.lock().unwrap();
-    eprintln!("{log:?} hỏi {} lần, cỡ cuối {size:?}", n.load(Ordering::SeqCst));
+    eprintln!("{log:?} asked {} times, final size {size:?}", n.load(Ordering::SeqCst));
     assert!(log.iter().any(|e| e == "Connected") && log.iter().any(|e| e.starts_with("Closed")));
     assert_eq!(n.load(Ordering::SeqCst), 1);
+}
+
+async fn echo_server() -> u16 {
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let p = l.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        loop {
+            let (mut s, _) = l.accept().await.unwrap();
+            tokio::spawn(async move {
+                let (mut r, mut w) = s.split();
+                let _ = tokio::io::copy(&mut r, &mut w).await;
+            });
+        }
+    });
+    p
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tunnels_jump_and_commands() {
+    use devqn_term::tunnel::{self, Tunnel};
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpStream,
+    };
+    let Some(t) = parse("DQT_SSH") else { return };
+    let d = tempfile::tempdir().unwrap();
+    let trust = Arc::new(TrustStore::new(d.path()));
+    let ask = || asker(None, true, Default::default());
+    let a = ssh::connect(&key(&t), None, false, trust.clone(), ask(), None).await.unwrap();
+    // A second session through the first one
+    let b = ssh::connect(&key(&t), None, false, trust, ask(), Some(&a.handle)).await.unwrap();
+    assert_eq!(ssh::exec(&b.handle, "echo $((6*7))").await.unwrap().trim(), "42");
+    assert!(ssh::exec(&b.handle, ssh::STATS).await.unwrap().contains("MemTotal"));
+
+    let echo = echo_server().await;
+    let h = Arc::new(b.handle);
+    let stop = CancellationToken::new();
+    let ping = |mut s: TcpStream| async move {
+        s.write_all(b"ping").await.unwrap();
+        let mut b = [0; 4];
+        s.read_exact(&mut b).await.unwrap();
+        assert_eq!(&b, b"ping");
+    };
+    let mk = |kind: &str| Tunnel { kind: kind.into(), host: "127.0.0.1".into(), host_port: echo, ..Default::default() };
+
+    let p = tunnel::start(h.clone(), b.back.clone(), mk("L"), stop.clone()).await.unwrap();
+    ping(TcpStream::connect(("127.0.0.1", p)).await.unwrap()).await;
+    let p = tunnel::start(h.clone(), b.back.clone(), mk("R"), stop.clone()).await.unwrap();
+    ping(TcpStream::connect(("127.0.0.1", p)).await.unwrap()).await;
+    let p = tunnel::start(h.clone(), b.back.clone(), mk("D"), stop.clone()).await.unwrap();
+    let mut s = TcpStream::connect(("127.0.0.1", p)).await.unwrap();
+    s.write_all(&[5, 1, 0]).await.unwrap();
+    let mut r = [0; 2];
+    s.read_exact(&mut r).await.unwrap();
+    assert_eq!(r, [5, 0]);
+    s.write_all(&[&[5, 1, 0, 3, 9][..], b"localhost", &echo.to_be_bytes()].concat()).await.unwrap();
+    let mut r = [0; 10];
+    s.read_exact(&mut r).await.unwrap();
+    assert_eq!(r[1], 0);
+    ping(s).await;
+    stop.cancel();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(TcpStream::connect(("127.0.0.1", p)).await.is_err(), "the port must close");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn shell_folder_and_startup_command() {
+    let Some(t) = parse("DQT_SSH") else { return };
+    let d = tempfile::tempdir().unwrap();
+    let c = ssh::connect(
+        &key(&t),
+        None,
+        false,
+        Arc::new(TrustStore::new(d.path())),
+        asker(None, true, Default::default()),
+        None,
+    )
+    .await
+    .unwrap();
+    let h = Arc::new(c.handle);
+    let (_tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let h2 = h.clone();
+    tokio::spawn(async move { ssh::shell(&h2, None, "cd /usr/share", 80, 24, rx, Flow::new(Arc::new(|_| {}))).await });
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(ssh::exec(&h, ssh::CWD).await.unwrap().trim(), "/usr/share");
+}
+
+/// DQT_FTP=user:password@host:port, with a writable home. Set DQT_FTPS=1 for explicit TLS.
+#[tokio::test(flavor = "multi_thread")]
+async fn ftp_round_trip() {
+    use devqn_term::ftp::{Ftp, Login};
+    let Some((user, password, host, port)) = parse("DQT_FTP") else { return };
+    let d = tempfile::tempdir().unwrap();
+    let n = Arc::new(AtomicUsize::new(0));
+    let trust = Arc::new(TrustStore::new(d.path()));
+    let l = Login { host, port, user, password, tls: std::env::var("DQT_FTPS").is_ok() };
+    let bad = Login { password: "x".into(), ..l.clone() };
+    assert!(
+        Ftp::open(bad, trust.clone(), asker(None, true, n.clone()))
+            .await
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("refused")
+    );
+    let f = files::Fs::Ftp(Arc::new(tokio::sync::Mutex::new(
+        Ftp::open(l.clone(), trust, asker(None, true, n.clone())).await.unwrap(),
+    )));
+    assert_eq!(n.load(Ordering::SeqCst), l.tls as usize);
+    let quiet = |_: &str, _: u64, _: u64| {};
+    let home = f.real(".").await.unwrap();
+    let src = d.path().join("gốc");
+    std::fs::create_dir_all(src.join("sub")).unwrap();
+    let data: Vec<u8> = (0..3_000_000u32).map(|i| (i.wrapping_mul(2654435761) >> 24) as u8).collect();
+    std::fs::write(src.join("sub/a b.bin"), &data).unwrap();
+    std::fs::write(src.join("t.txt"), "chào").unwrap();
+    f.upload(&src, &home, &mut Progress::new(&quiet, CancellationToken::new())).await.unwrap();
+    let up = files::join(&home, "gốc");
+    let list = f.list(&up).await.unwrap();
+    assert_eq!(list.iter().map(|e| (e.name.as_str(), e.dir)).collect::<Vec<_>>(), [("sub", true), ("t.txt", false)]);
+    assert_eq!(f.read_text(&format!("{up}/t.txt")).await.unwrap(), "chào");
+    f.write_text(&format!("{up}/t.txt"), "mới").await.unwrap();
+    f.rename(&format!("{up}/t.txt"), &format!("{up}/u.txt")).await.unwrap();
+    // A cancelled transfer must not break the next one
+    let stop = CancellationToken::new();
+    let s2 = stop.clone();
+    let cut = move |_: &str, _: u64, _: u64| s2.cancel();
+    assert!(
+        f.download(&format!("{up}/sub/a b.bin"), false, &d.path().join("cut"), &mut Progress::new(&cut, stop))
+            .await
+            .is_err()
+    );
+    f.download(&up, true, &d.path().join("back"), &mut Progress::new(&quiet, CancellationToken::new())).await.unwrap();
+    assert!(std::fs::read(d.path().join("back/sub/a b.bin")).unwrap() == data);
+    assert_eq!(std::fs::read_to_string(d.path().join("back/u.txt")).unwrap(), "mới");
+    f.remove(&up, true).await.unwrap();
+    assert!(!f.exists(&up).await.unwrap());
 }
