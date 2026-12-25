@@ -2,6 +2,7 @@
   import { onMount, untrack } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { listen } from '@tauri-apps/api/event';
+  import { getVersion } from '@tauri-apps/api/app';
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import AskDialog from './AskDialog.svelte';
   import ConflictDialog from './ConflictDialog.svelte';
@@ -350,6 +351,7 @@
   });
 
   onMount(() => {
+    getVersion().then(v => getCurrentWindow().setTitle(`DevQN Term ${v}`));
     dark.addEventListener('change', e => (systemDark = e.matches));
     (async () => {
       Object.assign(settings, (await invoke<Partial<Settings> | null>('load_settings')) ?? {});

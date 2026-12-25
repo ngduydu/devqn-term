@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.1
+
+- Built-in RDP engine: changing the window size or going full screen no longer ends the connection, and compressed messages of the server no longer break sign-in or the picture
+- RDP: a server that stops answering during sign-in no longer leaves a black tab. After 25 seconds the app tries another way, and the log names the step
+- The window title shows the version
+
 ## 1.3.0
 
 - RDP uses the engine built into the app by default, now with sound and the mouse pointers of the server. The control of Windows is optional, and is tried automatically if the built-in engine cannot connect or shows no picture

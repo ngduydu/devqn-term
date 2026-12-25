@@ -229,11 +229,15 @@ pub fn start(
         .with_desktop_scale_factor(o.scale.clamp(100, 500))
         .with_autologon(true)
         .with_administrative_session(o.admin)
+        // Reactivation after a new size cannot read compressed messages; pictures are compressed on their own anyway
+        .with_compression(false)
         .with_sound(!o.mute)
         .with_pointer_software_rendering(false)
         .with_tls(true)
         .with_credssp(true)
         .with_tcp_connect_attempt_timeout(Duration::from_secs(15))
+        // The default is 15 minutes. The error names the step that got stuck
+        .with_connection_timeout(Duration::from_secs(25))
         .with_clipboard(if attach.is_some() || cfg!(target_os = "linux") {
             ClipboardType::Enable
         } else {
@@ -309,8 +313,8 @@ pub fn start(
                         why = match r {
                             Ok(r) => t!("The session has ended: {0}", r.description()),
                             Err(e) => {
-                                log(format!("built-in engine: lost: {}", format!("{e:#}").replace(&host, "server")));
-                                t!("Connection lost: {0}", format!("{e:#}"))
+                                log(format!("built-in engine: lost: {}", chain(&e).replace(&host, "server")));
+                                t!("Connection lost: {0}", chain(&e))
                             }
                         };
                         break;
@@ -324,13 +328,24 @@ pub fn start(
     Ok(s)
 }
 
-fn explain(e: &(dyn std::error::Error + 'static)) -> String {
-    let (mut all, mut cur) = (e.to_string(), e.source());
-    while let Some(s) = cur {
-        all.push_str(": ");
-        all.push_str(&s.to_string());
-        cur = s.source()
+/// The error with everything below it, without the source file paths that the library adds.
+fn chain(e: &(dyn std::error::Error + 'static)) -> String {
+    let (mut all, mut cur) = (vec![], Some(e));
+    while let Some(e) = cur {
+        let text = e.to_string();
+        let text = match (text.find(" @ "), text.find(']')) {
+            (Some(a), Some(b)) if a < b => format!("{}{}", &text[..a], &text[b..]),
+            _ => text,
+        };
+        if all.last() != Some(&text) {
+            all.push(text)
+        }
+        cur = e.source()
     }
+    all.join(": ")
+}
+fn explain(e: &(dyn std::error::Error + 'static)) -> String {
+    let all = chain(e);
     let l = all.to_lowercase();
     let hint = if l.contains("logon") || l.contains("credssp") || l.contains("denied") {
         t!("Sign-in refused: check the user name, password and domain.")
@@ -338,7 +353,7 @@ fn explain(e: &(dyn std::error::Error + 'static)) -> String {
         t!("Stopped because the certificate was not trusted.")
     } else if l.contains("refused") {
         t!("The computer refused the connection. Check the port and Remote Desktop.")
-    } else if l.contains("timed out") || l.contains("timeout") || l.contains("deadline") {
+    } else if l.contains("tcp connect") && ["timed out", "timeout", "deadline"].iter().any(|w| l.contains(w)) {
         t!("Timed out. Check the address, port and VPN.")
     } else {
         t!("Could not connect.")

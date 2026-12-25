@@ -4,7 +4,7 @@
   import { listen } from '@tauri-apps/api/event';
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import Icon from './Icon.svelte';
-  import { address, app, byId, chain, save, toast, ui, withUser } from './app.svelte';
+  import { address, app, asks, byId, chain, save, toast, ui, withUser } from './app.svelte';
   import { t } from './i18n.svelte';
   import { scancodes } from './keys';
   import type { Tab } from './types';
@@ -82,6 +82,7 @@
   const windowsFirst = () => tab.node.Opt.engine === 'windows';
   const order = () => (windowsFirst() ? ['windows', 'hardware', 'rust'] : ['rust', 'windows', 'hardware']);
   let using = '',
+    questioned = false,
     trial = 0,
     fallback = false;
   /** Goes on with the next engine. False if there is none left. */
@@ -94,6 +95,7 @@
     return true;
   }
   function works() {
+    questioned = false;
     clearTimeout(watch);
     if (fallback) remember(using === 'rust' ? '' : 'windows');
     fallback = false;
@@ -137,7 +139,14 @@
       t('The computer refused the connection. Check the port and Remote Desktop.'),
       t('Timed out. Check the address, port and VPN.')
     ].some(x => reason.startsWith(x));
-    if (using === 'rust' && engine === 'rust' && tab.state === 'connecting' && !clear && another()) return;
+    if (engine === 'rust' && tab.state === 'connecting' && !clear) {
+      // The time ran out while the person was reading the question about the certificate
+      if (questioned) {
+        questioned = false;
+        return void connect('rust');
+      }
+      if (another()) return;
+    }
     // Ask for the password again only if it was refused
     failed = tab.state !== 'on' && reason.startsWith(t('Sign-in refused: check the user name, password and domain.'));
     tab.state = 'off';
@@ -274,7 +283,10 @@
       fitLater();
     });
     observer.observe(box);
-    const timer = setInterval(follow, 100);
+    const timer = setInterval(() => {
+      follow();
+      if (tab.state === 'connecting' && engine === 'rust' && asks.some(a => a.tab === tab.id)) questioned = true;
+    }, 100);
     const off = [
       listen<{ tab: string; reason: string }>('closed', e => {
         if (e.payload.tab === tab.id) stop(e.payload.reason);

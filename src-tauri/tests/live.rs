@@ -171,7 +171,11 @@ fn rdp_draws_types_and_resizes() {
                 x.ack()
             }
         }),
-        Arc::new(move |e| l.lock().unwrap().push(format!("{e:?}"))),
+        Arc::new(move |e| {
+            if !matches!(e, rdp::Event::Pointer(_)) {
+                l.lock().unwrap().push(format!("{e:?}"))
+            }
+        }),
         None,
     )
     .unwrap();
@@ -197,17 +201,28 @@ fn rdp_draws_types_and_resizes() {
     }
     std::thread::sleep(Duration::from_secs(2));
     save("rdp2");
-    s.resize(1301, 700, 100);
-    std::thread::sleep(Duration::from_secs(10));
+    for (w, h) in [(1500, 900), (1024, 700), (1920, 1080), (1301, 700)] {
+        s.resize(w, h, 100);
+        std::thread::sleep(Duration::from_secs(5));
+        // The pointer keeps moving meanwhile, as it does when a person drags the window
+        for x in 0..40 {
+            s.input(vec![rdp::Input::Move { x: 100 + x * 5, y: 150 + x * 3 }]);
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+    std::thread::sleep(Duration::from_secs(3));
     save("rdp3");
     let size = {
         let s = screen.lock().unwrap();
         (s.0, s.1)
     };
+    // A lost connection would have been reported before we close it
+    let early = log.lock().unwrap().iter().any(|e| e.starts_with("Closed"));
     s.close();
     std::thread::sleep(Duration::from_secs(2));
     let log = log.lock().unwrap();
     eprintln!("{log:?} asked {} times, final size {size:?}", n.load(Ordering::SeqCst));
+    assert!(!early);
     assert!(log.iter().any(|e| e == "Connected") && log.iter().any(|e| e.starts_with("Closed")));
     assert_eq!(n.load(Ordering::SeqCst), 1);
 }
