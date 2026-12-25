@@ -4,7 +4,7 @@
 
 - Select several sessions with Ctrl, Shift or Ctrl+A, then connect, move, group or delete them together. Arrow keys work in the list
 - Auto upload: files saved in a local folder go to the server right away, over SFTP or FTP
-- The build opens a real Remote Desktop session on Windows Server and fails if there is no picture
+- A release build opens a real Remote Desktop session on Windows Server and fails if there is no picture
 
 ## 1.2.1
 
