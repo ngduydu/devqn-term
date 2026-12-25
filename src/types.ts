@@ -2,13 +2,17 @@ export type Kind = 'Folder' | 'Ssh' | 'Rdp' | 'Sftp' | 'Ftp' | 'Vnc' | 'Telnet' 
 
 export interface Tunnel {
   id: string;
+  name: string;
   /** L: local, R: remote, D: SOCKS5 proxy. */
   kind: 'L' | 'R' | 'D';
   bind: string;
   port: number;
   host: string;
   hostPort: number;
+  /** Starts together with the session. */
   auto: boolean;
+  /** Starts together with the app. */
+  launch: boolean;
 }
 
 export interface Options {

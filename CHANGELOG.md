@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.9.0
+
+- Tunnels work without opening a session: one window lists the tunnels of every server, and each one starts with a
+  click on a connection of its own
+- The form shows the way the traffic takes, from this computer through the SSH server to the service, and the address to
+  type into other programs
+- Tunnels have names, connect again on their own after the connection drops, and can start together with the app
+- F5, Ctrl+R and other browser keys no longer reload the whole app and drop its connections. Connections left behind by
+  a page that is gone are closed
+- The bar under a terminal says that its numbers are about the server, and explains them
+
 ## 1.8.0
 
 - The path box has an arrow that lists the folders opened recently

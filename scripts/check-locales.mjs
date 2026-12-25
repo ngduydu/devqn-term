@@ -29,7 +29,13 @@ for (const s of [
   'Failed',
   'Local',
   'Serial',
-  'Default shell'
+  'Default shell',
+  'Into the server',
+  'Out of the server',
+  'SOCKS5 proxy',
+  'Reach a service behind the server from this computer, such as a database.',
+  'Let the server reach a service of this computer.',
+  'Let a browser or other program go out through the server.'
 ])
   used.add(s);
 

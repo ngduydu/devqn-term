@@ -17,12 +17,16 @@ use tokio_util::sync::CancellationToken;
 #[serde(default, rename_all = "camelCase")]
 pub struct Tunnel {
     pub id: String,
+    pub name: String,
     pub kind: String,
     pub bind: String,
     pub port: u16,
     pub host: String,
     pub host_port: u16,
+    /// Start together with the session.
     pub auto: bool,
+    /// Start together with the app.
+    pub launch: bool,
 }
 
 /// Where channels opened by the server are forwarded to.
@@ -52,9 +56,16 @@ pub async fn start(h: Arc<Handle<Verifier>>, back: Arc<Backward>, t: Tunnel, sto
     if t.kind != "L" && t.kind != "D" {
         bail!(t!("Invalid tunnel type"))
     }
-    let l = TcpListener::bind((bind.as_str(), t.port))
-        .await
-        .with_context(|| t!("Cannot open port {0} on this computer", t.port))?;
+    // A tunnel that was just stopped needs a moment to give its port back
+    let mut l = TcpListener::bind((bind.as_str(), t.port)).await;
+    for _ in 0..5 {
+        if !l.as_ref().is_err_and(|e| e.kind() == std::io::ErrorKind::AddrInUse) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        l = TcpListener::bind((bind.as_str(), t.port)).await
+    }
+    let l = l.with_context(|| t!("Cannot open port {0} on this computer", t.port))?;
     let port = l.local_addr()?.port();
     tokio::spawn(async move {
         loop {

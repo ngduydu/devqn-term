@@ -23,7 +23,7 @@ Free, open source (MIT), with no session limit. For Windows, macOS and Linux.
 - Passwords, private keys (OpenSSH, PEM, PPK), an SSH agent, jump hosts, automatic reconnect
 - File panel next to the terminal that can follow the terminal's folder
 - CPU, memory, disk and network bar, with nothing installed on the server
-- Tunnels: local, remote and SOCKS5
+- Tunnels: local, remote and SOCKS5, started with one click and without opening a session
 - Type into every SSH tab at once, or run one command on many servers and compare the output
 - Snippets with `{{questions}}`, and recording of what you type
 - X11 forwarding, session logs, key generation and installation on a server

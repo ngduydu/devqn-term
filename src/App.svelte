@@ -54,6 +54,7 @@
     walk
   } from './app.svelte';
   import { detect, setLanguage, t } from './i18n.svelte';
+  import { launch, running } from './tunnels.svelte';
   import { setup, transfers, unfinished } from './transfers.svelte';
   import { colors, type Kind, type Node, type Settings, type Snippet, type Tab } from './types';
 
@@ -229,6 +230,13 @@
     quick = '';
   }
 
+  // ---- Tunnels ----
+  let carrier = $state('');
+  function tunnels(session = current?.node.Id ?? '') {
+    carrier = session;
+    panel = 'tunnels';
+  }
+
   // ---- Snippets ----
   async function runSnippet(s: Snippet) {
     const tab = current;
@@ -270,7 +278,7 @@
     { name: t('Snippets'), icon: 'snippet', run: () => (panel = 'snippets') },
     { name: t('Tools'), icon: 'tools', run: () => (panel = 'tools') },
     { name: t('Settings'), icon: 'gear', run: () => (panel = 'settings'), hint: 'Ctrl+,' },
-    ...(current?.node.Kind === 'Ssh' ? [{ name: t('Tunnels'), icon: 'tunnel', run: () => (panel = 'tunnels') }] : []),
+    { name: t('Tunnels'), icon: 'tunnel', run: () => tunnels() },
     ...[1, 2, 4].map(n => ({ name: n === 1 ? t('One pane') : t('{0} panes', n), icon: 'split', run: () => split(n) }))
   ]);
   function keys(e: KeyboardEvent) {
@@ -401,6 +409,7 @@
     getVersion().then(v => getCurrentWindow().setTitle(`DevQN Term ${v}`));
     dark.addEventListener('change', e => (systemDark = e.matches));
     (async () => {
+      await invoke('close_leftovers');
       Object.assign(settings, (await invoke<Partial<Settings> | null>('load_settings')) ?? {});
       settings.language ||= detect();
       await setLanguage(settings.language);
@@ -428,6 +437,7 @@
         const ids = list.map(n => openTab(n, true, 'idle'));
         if (ids.length) show(ids[0]);
       }
+      launch();
     })();
     listen<{
       id: number;
@@ -453,8 +463,10 @@
     getCurrentWindow().onCloseRequested(async e => {
       const n = app.tabs.filter(x => x.state === 'on' && x.node.Kind !== 'Shell').length;
       const files = transfers().filter(unfinished).length;
+      const lines = Object.values(running.all).length;
       const why = [
         ...(n ? [t('{0} sessions are still connected.', n)] : []),
+        ...(lines ? [t('{0} tunnels are running.', lines)] : []),
         ...(files ? [t('{0} files are not transferred yet.', files)] : [])
       ];
       if (why.length && !(await ui.confirm(t('Quit DevQN Term?'), why.join('\n'), t('Quit')))) e.preventDefault();
@@ -486,7 +498,10 @@
   }}
   onpointerup={dropped}
   oncontextmenu={e => {
-    if (!(e.target as HTMLElement).closest('input, textarea, pre, .cm-editor')) e.preventDefault();
+    // Without selected text, the menu of the web view offers to reload the page
+    const at = e.target as HTMLElement;
+    if (!at.closest('input, textarea, .cm-editor') && !(at.closest('pre') && getSelection()?.toString()))
+      e.preventDefault();
   }}
 />
 
@@ -542,12 +557,7 @@
         t('Files'),
         current?.node.Kind === 'Sftp' || current?.node.Kind === 'Ftp' || (current?.files && current.node.Kind === 'Ssh')
       )}
-      {@render tool(
-        'tunnel',
-        t('Tunnels'),
-        () => (current?.node.Kind === 'Ssh' ? (panel = 'tunnels') : toast(t('Open an SSH session first.'), true)),
-        t('Tunnels')
-      )}
+      {@render tool('tunnel', t('Tunnels'), () => tunnels(), t('Tunnels'), Object.keys(running.all).length > 0)}
       {@render tool('snippet', t('Snippets'), () => (panel = 'snippets'), t('Snippets'))}
       {@render tool('run', t('Run a command on many servers'), () => (panel = 'run'), t('Run on many'))}
       {@render tool('tools', t('Tools'), () => (panel = 'tools'), t('Tools'))}
@@ -751,7 +761,7 @@
         </button><button
           onclick={() => {
             show(x.id);
-            panel = 'tunnels';
+            tunnels(x.node.Id);
           }}
         >
           {t('Tunnels')}
@@ -778,7 +788,11 @@
         <hr />
       {:else if n}
         <button onclick={() => openAll(n)}>{n.Kind === 'Folder' ? t('Connect to all inside') : t('Connect')}</button>
-        {#if n.Kind === 'Ssh'}<button onclick={() => openFiles(n)}>{t('Open files only')}</button>{/if}
+        {#if n.Kind === 'Ssh'}<button onclick={() => openFiles(n)}>{t('Open files only')}</button><button
+            onclick={() => tunnels(n.Id)}
+          >
+            {t('Tunnels')}
+          </button>{/if}
         <button onclick={() => edit(n)}>{n.Kind === 'Folder' ? t('Rename') : t('Edit')}</button><button
           onclick={() => duplicate(n)}
         >
@@ -804,7 +818,7 @@
 {:else if panel === 'snippets'}<SnippetDialog onclose={() => (panel = null)} run={runSnippet} />
 {:else if panel === 'run'}<RunDialog onclose={() => (panel = null)} />
 {:else if panel === 'palette'}<Palette {actions} onclose={() => (panel = null)} />
-{:else if panel === 'tunnels' && current}<TunnelDialog tab={current} onclose={() => (panel = null)} />{/if}
+{:else if panel === 'tunnels'}<TunnelDialog from={carrier} onclose={() => (panel = null)} />{/if}
 <ConflictDialog />
 {#if toasts.length}<div class="toasts" role="status">
     {#each toasts as x (x.id)}<div class={{ bad: x.bad }}>{x.text}</div>{/each}

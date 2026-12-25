@@ -98,6 +98,9 @@
 
 {#if s}
   <div class="monitor">
+    <strong title={t('These numbers are about the server, not about this computer')}>
+      {t('Server {0}', tab.title ?? tab.node.Name)}
+    </strong>
     {@render bar(t('CPU'), s.cpu, t('Load: {0}', s.load))}
     {@render bar(
       t('Memory'),
@@ -108,7 +111,13 @@
     <span title={t('Network traffic of the server')}>
       ↓ <b>{size(Math.round(s.down))}/s</b>&ensp;↑ <b>{size(Math.round(s.up))}/s</b>
     </span>
-    <span class="end">{t('Up {0} d {1} h', s.days, s.hours)}&ensp;·&ensp;{t('{0} signed in', s.users)}</span>
+    <span class="end">
+      <span title={t('Time since the server was last started')}>{t('Running for {0} d {1} h', s.days, s.hours)}</span>
+      &ensp;·&ensp;
+      <span title={t('Terminals signed in to the server right now, yours included. One person can have several.')}>
+        {t('{0} terminals signed in', s.users)}
+      </span>
+    </span>
   </div>
 {/if}
 

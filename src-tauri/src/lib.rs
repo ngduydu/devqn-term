@@ -83,8 +83,15 @@ struct Core {
     queue: Arc<Queue>,
     /// The small file servers, by kind.
     servers: Mutex<HashMap<String, Server>>,
+    /// Tunnels with a connection of their own, by id. They need no open tab.
+    lines: Mutex<HashMap<String, Line>>,
     /// Watched folders, by tab.
     watches: Mutex<HashMap<String, Watch>>,
+}
+struct Line {
+    state: &'static str,
+    error: String,
+    stop: CancellationToken,
 }
 #[derive(Clone, Serialize)]
 struct Watch {
@@ -195,9 +202,14 @@ fn closed(app: &AppHandle, tab: &str, reason: String, lost: bool) {
 
 /// Walks through the jump hosts and returns the last one.
 async fn hops(app: &AppHandle, c: &Core, tab: &str, via: Vec<Node>) -> anyhow::Result<Option<Arc<Handle>>> {
+    hops_with(app, c, asker(app, tab), via).await
+}
+async fn hops_with(app: &AppHandle, c: &Core, ask: AskFn, via: Vec<Node>) -> anyhow::Result<Option<Arc<Handle>>> {
     let mut last: Option<Arc<Handle>> = None;
     for n in via {
-        let r = login(app, c, tab, &n, true, last.as_deref()).await.with_context(|| t!("Jump host {0}", n.name))?;
+        let r = login_with(app, c, ask.clone(), &n, true, last.as_deref())
+            .await
+            .with_context(|| t!("Jump host {0}", n.name))?;
         if let Some(p) = last.take() {
             keep(r.handle.clone(), p)
         }
@@ -235,9 +247,19 @@ async fn login(
     stored: bool,
     via: Option<&Handle>,
 ) -> anyhow::Result<Ssh> {
+    login_with(app, c, asker(app, tab), n, stored, via).await
+}
+async fn login_with(
+    app: &AppHandle,
+    c: &Core,
+    ask: AskFn,
+    n: &Node,
+    stored: bool,
+    via: Option<&Handle>,
+) -> anyhow::Result<Ssh> {
     let target = ssh::Target { host: n.host.clone(), port: n.port, user: n.user.clone(), key_path: n.key_path.clone() };
     let pass = if stored { saved(&n.id).await } else { None };
-    let r = ssh::connect(&target, pass, stored, c.trust.clone(), asker(app, tab), via).await?;
+    let r = ssh::connect(&target, pass, stored, c.trust.clone(), ask, via).await?;
     if let Some(p) = r.save {
         remember(app, &n.id, p).await
     }
@@ -405,11 +427,11 @@ async fn open_terminal(
                 .unwrap()
                 .iter()
                 .any(|(k, x)| *k != tab && x.tunnels.lock().unwrap().contains_key(&t.id));
-            if taken {
+            if taken || c.lines.lock().unwrap().contains_key(&t.id) {
                 continue;
             }
             let what = t.port;
-            if let Err(e) = tunnel_start(app.clone(), app.state(), tab.clone(), t).await {
+            if let Err(e) = tunnel_start(&app, &c, &tab, t).await {
                 let _ = app.emit("notice", format!("Tunnel port {what}: {e}"));
             }
         }
@@ -453,6 +475,7 @@ async fn open_terminal(
                 s.cancel()
             }
         }
+        tunnels_changed(&app);
         let lost = r.is_err() || !clean;
         closed(
             &app,
@@ -471,36 +494,173 @@ fn ssh_of(c: &Core, tab: &str) -> R<Ssh> {
     c.terminals.lock().unwrap().get(tab).and_then(|t| t.ssh.clone()).ok_or(t!("The SSH session is not connected."))
 }
 
-#[tauri::command]
-async fn tunnel_start(_app: AppHandle, c: State<'_, Core>, tab: String, tunnel: Tunnel) -> R<u16> {
-    let s = ssh_of(&c, &tab)?;
+/// Starts a tunnel inside the connection of a tab. It ends with the tab.
+async fn tunnel_start(app: &AppHandle, c: &Core, tab: &str, tunnel: Tunnel) -> R<()> {
+    let s = ssh_of(c, tab)?;
     let map =
-        c.terminals.lock().unwrap().get(&tab).map(|t| t.tunnels.clone()).ok_or(t!("The session is not connected."))?;
+        c.terminals.lock().unwrap().get(tab).map(|t| t.tunnels.clone()).ok_or(t!("The session is not connected."))?;
     if map.lock().unwrap().contains_key(&tunnel.id) {
         return Err(t!("This tunnel is already running."));
     }
     let (stop, id) = (CancellationToken::new(), tunnel.id.clone());
-    let port = tunnel::start(s.handle, s.back, tunnel, stop.clone()).await.map_err(text)?;
+    tunnel::start(s.handle, s.back, tunnel, stop.clone()).await.map_err(text)?;
     map.lock().unwrap().insert(id, stop);
-    Ok(port)
+    tunnels_changed(app);
+    Ok(())
+}
+fn tunnels_changed(app: &AppHandle) {
+    let _ = app.emit("tunnels", ());
+}
+
+/// Answers typed the first time are used again when a lost connection is restored, so nobody has to sit next to it.
+#[derive(Clone, Default)]
+struct Typed(Arc<Mutex<HashMap<String, String>>>);
+impl Typed {
+    fn first(&self, real: AskFn) -> AskFn {
+        let all = self.0.clone();
+        Arc::new(move |kind, title, text, save| {
+            let r = real(kind, title, text, save);
+            if let (AskKind::Password, Some(r)) = (kind, &r) {
+                all.lock().unwrap().insert(text.into(), r.text.clone());
+            }
+            r
+        })
+    }
+    /// Gives each answer once per attempt. Anything new, such as a changed server key, counts as a no.
+    fn again(&self) -> AskFn {
+        let left = Mutex::new(self.0.lock().unwrap().clone());
+        Arc::new(move |kind, _, text, _| {
+            matches!(kind, AskKind::Password)
+                .then(|| left.lock().unwrap().remove(text))
+                .flatten()
+                .map(|text| Reply { text, save: false })
+        })
+    }
+}
+
+/// Opens a tunnel on a connection of its own. Returns once it works, then keeps it up until `tunnel_stop`.
+#[tauri::command]
+async fn tunnel_open(
+    app: AppHandle,
+    c: State<'_, Core>,
+    node: Node,
+    via: Vec<Node>,
+    stored: bool,
+    tunnel: Tunnel,
+) -> R<()> {
+    let id = tunnel.id.clone();
+    if tunnel_list(app.state()).iter().any(|r| r.id == id) {
+        return Err(t!("This tunnel is already running."));
+    }
+    let stop = CancellationToken::new();
+    let line = Line { state: "connecting", error: String::new(), stop: stop.clone() };
+    c.lines.lock().unwrap().insert(id.clone(), line);
+    tunnels_changed(&app);
+    let key = format!("tunnel-{id}");
+    let typed = Typed::default();
+    let app2 = app.clone();
+    let connect = move |ask: AskFn, on: CancellationToken| {
+        let (app, node, via, tunnel) = (app2.clone(), node.clone(), via.clone(), tunnel.clone());
+        async move {
+            let c = app.state::<Core>();
+            let hop = hops_with(&app, &c, ask.clone(), via).await?;
+            let s = login_with(&app, &c, ask, &node, stored, hop.as_deref()).await?;
+            if let Some(h) = hop {
+                keep(s.handle.clone(), h)
+            }
+            tunnel::start(s.handle.clone(), s.back, tunnel, on).await?;
+            anyhow::Ok(s.handle)
+        }
+    };
+    let on = stop.child_token();
+    let first = tokio::select! {
+        r = connect(typed.first(asker(&app, &key)), on.clone()) => r.map_err(text),
+        _ = stop.cancelled() => Err(t!("Cancelled.")),
+    };
+    let handle = match first {
+        Ok(h) => h,
+        Err(e) => {
+            on.cancel();
+            app.state::<Asks>().cancel_tab(&key);
+            c.lines.lock().unwrap().remove(&id);
+            tunnels_changed(&app);
+            return Err(e);
+        }
+    };
+    let state = move |app: &AppHandle, state, error| {
+        if let Some(l) = app.state::<Core>().lines.lock().unwrap().get_mut(&id) {
+            (l.state, l.error) = (state, error)
+        }
+        tunnels_changed(app);
+    };
+    state(&app, "on", String::new());
+    tokio::spawn(async move {
+        let work = async {
+            let (mut handle, mut on) = (handle, on);
+            loop {
+                while !handle.is_closed() {
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await
+                }
+                on.cancel();
+                state(&app, "waiting", t!("Connection lost."));
+                let mut pause = 3;
+                handle = loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(pause)).await;
+                    pause = (pause * 2).min(60);
+                    on = stop.child_token();
+                    match connect(typed.again(), on.clone()).await {
+                        Ok(h) => break h,
+                        Err(e) => {
+                            on.cancel();
+                            state(&app, "waiting", text(e))
+                        }
+                    }
+                };
+                state(&app, "on", String::new());
+            }
+        };
+        // `tunnel_stop` has already taken it off the list. Dropping the connection closes it
+        tokio::select! { _ = work => {}, _ = stop.cancelled() => {} }
+    });
+    Ok(())
 }
 #[tauri::command]
-fn tunnel_stop(c: State<Core>, id: String) {
+fn tunnel_stop(app: AppHandle, c: State<Core>, id: String) {
+    if let Some(l) = c.lines.lock().unwrap().remove(&id) {
+        l.stop.cancel()
+    }
     for t in c.terminals.lock().unwrap().values() {
         if let Some(s) = t.tunnels.lock().unwrap().remove(&id) {
             s.cancel()
         }
     }
+    tunnels_changed(&app);
 }
-/// Ids of all running tunnels. Two tabs of one session share them.
+#[derive(Serialize)]
+struct Running {
+    id: String,
+    /// "connecting", "on", or "waiting" to connect again.
+    state: &'static str,
+    error: String,
+}
+/// All tunnels that run, in tabs or on their own.
 #[tauri::command]
-fn tunnel_list(c: State<Core>) -> Vec<String> {
-    c.terminals
+fn tunnel_list(c: State<Core>) -> Vec<Running> {
+    let mut all: Vec<Running> = c
+        .lines
         .lock()
         .unwrap()
-        .values()
-        .flat_map(|t| t.tunnels.lock().unwrap().keys().cloned().collect::<Vec<_>>())
-        .collect()
+        .iter()
+        .map(|(id, l)| Running { id: id.clone(), state: l.state, error: l.error.clone() })
+        .collect();
+    for t in c.terminals.lock().unwrap().values() {
+        all.extend(t.tunnels.lock().unwrap().keys().map(|id| Running {
+            id: id.clone(),
+            state: "on",
+            error: String::new(),
+        }))
+    }
+    all
 }
 
 #[derive(Serialize)]
@@ -560,6 +720,18 @@ fn term_ack(c: State<Core>, tab: String, n: usize) {
     }
 }
 
+/// Ends what a page that is gone has left open, or the server would keep counting it as signed in.
+#[tauri::command]
+fn close_leftovers(app: AppHandle, c: State<Core>) {
+    let mut tabs: Vec<String> = c.terminals.lock().unwrap().keys().cloned().collect();
+    tabs.extend(c.screens.lock().unwrap().keys().cloned());
+    tabs.extend(c.relays.lock().unwrap().keys().cloned());
+    tabs.extend(c.opening.lock().unwrap().keys().cloned());
+    for t in tabs {
+        close_tab(app.clone(), app.state(), app.state(), t, false)
+    }
+}
+
 /// With `keep`, the tab is about to reconnect and its transfers wait for it.
 #[tauri::command]
 fn close_tab(app: AppHandle, a: State<Asks>, c: State<Core>, tab: String, keep: bool) {
@@ -574,6 +746,7 @@ fn close_tab(app: AppHandle, a: State<Asks>, c: State<Core>, tab: String, keep: 
             s.cancel()
         }
         t.stop.cancel();
+        tunnels_changed(&app);
     }
     if !keep {
         watch_stop(app.state(), tab.clone());
@@ -1351,6 +1524,7 @@ pub fn run() {
         jobs: Default::default(),
         servers: Default::default(),
         watches: Default::default(),
+        lines: Default::default(),
         relays: Default::default(),
         dir,
     };
@@ -1394,7 +1568,7 @@ pub fn run() {
             serve_list,
             answer,
             open_terminal,
-            tunnel_start,
+            tunnel_open,
             tunnel_stop,
             tunnel_list,
             run_command,
@@ -1418,6 +1592,7 @@ pub fn run() {
             term_resize,
             term_ack,
             close_tab,
+            close_leftovers,
             open_rdp,
             rdp_input,
             rdp_resize,
