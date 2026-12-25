@@ -205,7 +205,15 @@ impl Fs {
         if self.is_local() && path.is_empty() {
             return Ok(Listing { path: String::new(), parent: None, entries: drives() });
         }
-        let path = self.real(path).await?;
+        // Asking the server for the full path takes as long as reading a folder, so only do it when it is needed
+        let plain = path.starts_with('/') && !path.split('/').any(|p| p == "." || p == "..");
+        let path = match self {
+            Self::Sftp(_) | Self::Ftp(_) if plain => match path.trim_end_matches('/') {
+                "" => "/".into(),
+                p => p.to_string(),
+            },
+            _ => self.real(path).await?,
+        };
         let parent = if self.is_local() {
             let up = Path::new(&path).parent().map(|p| p.to_string_lossy().into_owned());
             if cfg!(windows) { up.or(Some(String::new())) } else { up }
@@ -428,7 +436,13 @@ impl Fs {
         String::from_utf8(out.0).ok().context(t!("This is not a UTF-8 text file. Download it to open it."))
     }
     pub async fn write_text(&self, path: &str, text: &str) -> Result<()> {
-        self.put(path, 0, &mut text.as_bytes(), &Progress::silent()).await
+        let mut tries = 0;
+        loop {
+            match self.put(path, 0, &mut text.as_bytes(), &Progress::silent()).await {
+                Err(e) if e.is::<crate::ftp::Crossed>() && tries < 12 => tries += 1,
+                r => return r,
+            }
+        }
     }
 }
 

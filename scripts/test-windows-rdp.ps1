@@ -40,7 +40,7 @@ $session = @{ Id = 'w'; Kind = 'Rdp'; Name = 'test'; Host = $env:COMPUTERNAME; P
 cmdkey "/generic:w.DevQN Term" /user:w "/pass:$pass" | Out-Null
 
 $app = Start-Process "$home2\devqn-term.exe" -PassThru
-$log = "$home2\data\logs\rdp.log"
+$log = "$home2\data\logs\rdp-$(Get-Date -Format yyyy-MM-dd).log"
 $ok = $false
 for ($i = 0; $i -lt 90 -and -not $ok; $i++) {
   Start-Sleep 1

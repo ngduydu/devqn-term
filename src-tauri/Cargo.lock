@@ -1369,7 +1369,7 @@ dependencies = [
 
 [[package]]
 name = "devqn-term"
-version = "1.5.0"
+version = "1.6.0"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -1392,6 +1392,7 @@ dependencies = [
  "serde_json",
  "serialport",
  "sha2 0.10.9",
+ "socket2",
  "suppaftp",
  "tauri",
  "tauri-build",

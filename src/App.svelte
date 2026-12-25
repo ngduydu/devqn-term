@@ -58,7 +58,13 @@
   import { colors, type Kind, type Node, type Settings, type Snippet, type Tab } from './types';
 
   type Panel = 'settings' | 'import' | 'tools' | 'snippets' | 'run' | 'palette' | 'tunnels';
-  type Menu = { x: number; y: number; kind: 'node' | 'tab' | 'shells' | 'split'; node?: Node | null; tab?: Tab };
+  type Menu = {
+    x: number;
+    y: number;
+    kind: 'node' | 'tab' | 'shells' | 'split' | 'tabs';
+    node?: Node | null;
+    tab?: Tab;
+  };
   let filter = $state(''),
     quick = $state(''),
     findBox = $state<HTMLInputElement>()!,
@@ -309,8 +315,7 @@
   function openMenu(e: MouseEvent, m: Omit<Menu, 'x' | 'y'>) {
     e.preventDefault();
     e.stopPropagation();
-    const r =
-      m.kind === 'shells' || m.kind === 'split' ? (e.currentTarget as HTMLElement).getBoundingClientRect() : null;
+    const r = m.kind !== 'node' && m.kind !== 'tab' ? (e.currentTarget as HTMLElement).getBoundingClientRect() : null;
     menu = {
       ...m,
       x: Math.min(r?.left ?? e.clientX, innerWidth - 220),
@@ -326,10 +331,49 @@
     const name = await ui.prompt(t('Name of the tab'), tab.title ?? tab.node.Name);
     if (name) tab.title = name;
   }
+  /** Closes several tabs after one question. */
+  async function closeTabs(list: Tab[]) {
+    const n = list.filter(x => x.state === 'on' && x.node.Kind !== 'Shell').length;
+    if (n && !(await ui.confirm(t('Close {0} tabs?', list.length), t('{0} of them are connected.', n), t('Close'))))
+      return;
+    for (const x of list) await closeTab(x, false);
+  }
+  // ---- Tab bar: the wheel, the arrows and dragging a tab to the edge move it ----
+  let bar = $state<HTMLDivElement>()!,
+    before = $state(false),
+    after = $state(false);
+  function measure() {
+    if (!bar) return;
+    before = bar.scrollLeft > 1;
+    after = bar.scrollLeft + bar.clientWidth < bar.scrollWidth - 1;
+  }
+  const watchBar = (el: HTMLElement) => {
+    const o = new ResizeObserver(measure);
+    o.observe(el);
+    const wheel = (e: WheelEvent) => {
+      if (!before && !after) return;
+      e.preventDefault();
+      const by = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      el.scrollLeft += e.deltaMode === 1 ? by * 40 : by;
+    };
+    el.addEventListener('wheel', wheel, { passive: false });
+    return () => {
+      o.disconnect();
+      el.removeEventListener('wheel', wheel);
+    };
+  };
+  $effect(() => {
+    for (const x of app.tabs) void (x.title ?? x.node.Name);
+    requestAnimationFrame(measure);
+  });
+  const slide = (way: number) => bar.scrollBy({ left: way * bar.clientWidth * 0.8, behavior: 'smooth' });
   // Tabs are dragged with the pointer, like the session tree
   let held = '';
   function dragTab(e: PointerEvent) {
     if (!held || !(e.buttons & 1)) return void (held = '');
+    const r = bar.getBoundingClientRect();
+    if (e.clientX < r.left + 24) bar.scrollLeft -= 12;
+    else if (e.clientX > r.right - 24) bar.scrollLeft += 12;
     const id = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>('[data-tab]')?.dataset.tab;
     if (!id || id === held) return;
     const from = app.tabs.findIndex(x => x.id === held),
@@ -565,43 +609,71 @@
     ></div>
     <main>
       {#if app.tabs.length}
-        <div class="tabs" role="tablist">
-          {#each app.tabs as x, i (x.id)}
-            <div
-              class={['tab', { on: x.id === app.active, seen: visible(x.id) }]}
-              role="tab"
-              tabindex="0"
-              aria-selected={x.id === app.active}
-              {@attach reveal(x.id === app.active)}
-              title={address(x.node)}
-              style:--mark={markOf(x)}
-              data-tab={x.id}
-              onpointerdown={e => {
-                if (e.button === 0) held = x.id;
-              }}
-              ondblclick={() => renameTab(app.tabs[i])}
-              onclick={() => show(x.id)}
-              onkeydown={e => {
-                if (e.key === 'Enter') show(x.id);
-              }}
-              onauxclick={e => {
-                if (e.button === 1) closeTab(x);
-              }}
-              oncontextmenu={e => openMenu(e, { kind: 'tab', tab: x })}
+        <div class="tabbar">
+          {#if before || after}<button
+              class="flat"
+              aria-label={t('Earlier tabs')}
+              title={t('Earlier tabs')}
+              disabled={!before}
+              onclick={() => slide(-1)}
             >
-              <i class={x.state}></i><KindIcon kind={x.node.Kind} size={13} /><span>{x.title ?? x.node.Name}</span>
-              <button
-                class="flat x"
-                aria-label={t('Close "{0}"?', x.node.Name)}
-                onclick={e => {
-                  e.stopPropagation();
-                  closeTab(x);
+              <Icon name="left" />
+            </button>{/if}
+          <div class="tabs" role="tablist" bind:this={bar} {@attach watchBar} onscroll={measure}>
+            {#each app.tabs as x, i (x.id)}
+              <div
+                class={['tab', { on: x.id === app.active, seen: visible(x.id) }]}
+                role="tab"
+                tabindex="0"
+                aria-selected={x.id === app.active}
+                {@attach reveal(x.id === app.active)}
+                title={address(x.node)}
+                style:--mark={markOf(x)}
+                data-tab={x.id}
+                onpointerdown={e => {
+                  if (e.button === 0) held = x.id;
                 }}
+                ondblclick={() => renameTab(app.tabs[i])}
+                onclick={() => show(x.id)}
+                onkeydown={e => {
+                  if (e.key === 'Enter') show(x.id);
+                }}
+                onauxclick={e => {
+                  if (e.button === 1) closeTab(x);
+                }}
+                oncontextmenu={e => openMenu(e, { kind: 'tab', tab: x })}
               >
-                <Icon name="close" size={11} />
-              </button>
-            </div>
-          {/each}
+                <i class={x.state}></i><KindIcon kind={x.node.Kind} size={13} /><span>{x.title ?? x.node.Name}</span>
+                <button
+                  class="flat x"
+                  aria-label={t('Close "{0}"?', x.node.Name)}
+                  onclick={e => {
+                    e.stopPropagation();
+                    closeTab(x);
+                  }}
+                >
+                  <Icon name="close" size={11} />
+                </button>
+              </div>
+            {/each}
+          </div>
+          {#if before || after}<button
+              class="flat"
+              aria-label={t('Later tabs')}
+              title={t('Later tabs')}
+              disabled={!after}
+              onclick={() => slide(1)}
+            >
+              <Icon name="right" />
+            </button>{/if}
+          <button
+            class="flat"
+            aria-label={t('All tabs')}
+            title={t('All tabs')}
+            onclick={e => openMenu(e, { kind: 'tabs' })}
+          >
+            <Icon name="down" />
+          </button>
         </div>
       {/if}
       <div class={['views', `n${app.panes.length}`]}>
@@ -644,6 +716,14 @@
       <button onclick={() => split(1)}>{t('One pane')}</button><button onclick={() => split(2)}>
         {t('{0} panes', 2)}
       </button><button onclick={() => split(4)}>{t('{0} panes', 4)}</button>
+    {:else if menu.kind === 'tabs'}
+      <div class="every">
+        {#each app.tabs as x (x.id)}<button class={{ now: x.id === app.active }} onclick={() => show(x.id)}>
+            <i class={x.state}></i><KindIcon kind={x.node.Kind} size={13} /><span>{x.title ?? x.node.Name}</span>
+          </button>{/each}
+      </div>
+      <hr />
+      <button onclick={() => closeTabs([...app.tabs])}>{t('Close all tabs')}</button>
     {:else if menu.kind === 'tab' && menu.tab}
       {const x = $derived(menu.tab)}
       <button onclick={() => reconnect(x)}>
@@ -678,19 +758,12 @@
       </button>
       <hr />
       <button onclick={() => closeTab(x)}>{t('Close')}</button><button
-        onclick={async () => {
-          for (const y of app.tabs.filter(y => y.id !== x.id)) await closeTab(y);
-        }}
+        onclick={() => closeTabs(app.tabs.filter(y => y.id !== x.id))}
       >
         {t('Close the others')}
-      </button><button
-        onclick={async () => {
-          const i = app.tabs.findIndex(y => y.id === x.id);
-          for (const y of app.tabs.slice(i + 1)) await closeTab(y);
-        }}
-      >
+      </button><button onclick={() => closeTabs(app.tabs.slice(app.tabs.findIndex(y => y.id === x.id) + 1))}>
         {t('Close the ones to the right')}
-      </button>
+      </button><button onclick={() => closeTabs([...app.tabs])}>{t('Close all tabs')}</button>
     {:else if menu.kind === 'node'}
       {const n = $derived(menu.node)}
       {const many = $derived(n ? chosen() : [])}
@@ -880,12 +953,41 @@
     flex-direction: column;
     background: var(--term);
   }
+  .tabbar {
+    display: flex;
+    align-items: center;
+    background: var(--bar);
+    flex: none;
+  }
+  .tabbar > button {
+    flex: none;
+    padding: 5px 7px;
+  }
   .tabs {
     display: flex;
     overflow-x: auto;
-    background: var(--bar);
     scrollbar-width: none;
-    flex: none;
+    flex: 1;
+    min-width: 0;
+  }
+  .every {
+    max-height: min(60vh, 520px);
+    overflow-y: auto;
+  }
+  .every button {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    max-width: 320px;
+  }
+  .every span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .every .now {
+    background: var(--pick);
   }
   .tabs::-webkit-scrollbar {
     display: none;

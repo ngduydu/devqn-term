@@ -224,8 +224,8 @@
     cv?.focus();
   }
   async function showLog() {
-    const dir = await invoke<string>('data_path');
-    invoke('reveal_local', { path: `${dir}\\logs\\rdp.log` }).catch(e => toast(String(e), true));
+    const path = await invoke<string>('rdp_log');
+    invoke('reveal_local', { path }).catch(e => toast(String(e), true));
   }
   // Files from Explorer
   let hover = $state(false);

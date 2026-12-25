@@ -126,8 +126,10 @@
     const now = list.findIndex(y => y.path === pane.cursor);
     const i = Math.min(list.length - 1, Math.max(0, to(now, list.length)));
     pick(e, list[i]);
-    if (i * ROW < rows.scrollTop) rows.scrollTop = i * ROW;
-    else if ((i + 1) * ROW > rows.scrollTop + rows.clientHeight) rows.scrollTop = (i + 1) * ROW - rows.clientHeight;
+    // The row ".." comes before the list
+    const y = (pane.parent === null ? i : i + 1) * ROW;
+    if (y < rows.scrollTop) rows.scrollTop = i ? y : 0;
+    else if (y + ROW > rows.scrollTop + rows.clientHeight) rows.scrollTop = y + ROW - rows.clientHeight;
   }
   let word = '',
     wordAt = 0;
@@ -318,6 +320,21 @@
       near(e);
     }}
   >
+    {#if pane.parent !== null}
+      <div
+        class={['f', 'back', { into: dragged.on && dragged.dir === pane.parent }]}
+        role="option"
+        tabindex="-1"
+        aria-selected="false"
+        title={t('Up one level')}
+        data-dir={pane.parent}
+        onclick={() => (pane.picked = new Set())}
+        onkeydown={() => {}}
+        ondblclick={() => pane.up()}
+      >
+        <span class="c name"><Icon name="folder" color="var(--apricot)" /><b>..</b></span>
+      </div>
+    {/if}
     <div class="all" style:height="{pane.shown.length * ROW}px">
       {#each part as x, i (x.path)}
         <div
@@ -491,6 +508,9 @@
     height: 26px;
     padding: 0 8px;
     border-left: 3px solid transparent;
+  }
+  .back {
+    position: relative;
   }
   .f:hover {
     background: var(--bar);

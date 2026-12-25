@@ -327,6 +327,7 @@ async fn open_terminal(
     let fs: Arc<tokio::sync::Mutex<Option<Fs>>> = Default::default();
     let work = async {
         let hop = hops(&app, &c, &tab, via).await?;
+        let ftp_hop = hop.clone().filter(|_| node.kind == Kind::Ftp);
         let mut stream = None;
         let ssh = match node.kind {
             Kind::Ssh | Kind::Sftp => {
@@ -361,6 +362,7 @@ async fn open_terminal(
                         user: node.user.clone(),
                         password,
                         tls: node.opt.tls,
+                        via: hop.clone(),
                     };
                     tries += 1;
                     match ftp::Ftp::open(l, c.trust.clone(), a.clone()).await {
@@ -384,9 +386,9 @@ async fn open_terminal(
             }
             _ => None,
         };
-        anyhow::Ok((ssh, stream, shell))
+        anyhow::Ok((ssh, stream, shell, ftp_hop))
     };
-    let (ssh, stream, shell) =
+    let (ssh, stream, shell, hop) =
         tokio::select! { r = work => r.map_err(text)?, _ = stop.cancelled() => return Err(t!("Cancelled.")) };
     let tunnels = Arc::default();
     c.terminals
@@ -418,10 +420,16 @@ async fn open_terminal(
                     }
                     Ok(())
                 }
-                (Kind::Ftp, ..) => {
-                    while !matches!(rx.recv().await, None | Some(TermCmd::Close)) {}
-                    Ok(())
-                }
+                (Kind::Ftp, ..) => loop {
+                    tokio::select! {
+                        x = rx.recv() => if matches!(x, None | Some(TermCmd::Close)) { break Ok(()) },
+                        _ = tokio::time::sleep(std::time::Duration::from_secs(2)) => {
+                            if hop.as_ref().is_some_and(|h| h.is_closed()) {
+                                break Err(anyhow::anyhow!(t!("The jump host closed the connection.")))
+                            }
+                        }
+                    }
+                },
                 (Kind::Telnet, _, Some((s, _hop))) => net::telnet(s, cols, rows, rx, flow).await,
                 (Kind::Serial, ..) => term::serial(node.host, node.opt.baud, rx, flow).await,
                 _ => term::local(node.opt.cmd, cols, rows, rx, flow).await,
@@ -1029,6 +1037,11 @@ async fn rdp_keys(window: tauri::WebviewWindow, tab: String, on: bool) -> R<bool
     #[cfg(not(windows))]
     Ok(false)
 }
+/// The log of today, or its folder if there is none yet.
+#[tauri::command]
+fn rdp_log(c: State<Core>) -> PathBuf {
+    rdp::log_path().filter(|p| p.exists()).unwrap_or_else(|| c.dir.join("logs"))
+}
 /// The page got a key that the hook should have taken.
 #[tauri::command]
 fn rdp_keys_missed() {
@@ -1304,7 +1317,7 @@ pub fn run() {
     let dir = data_dir();
     edit::clean(&dir.join("edit"));
     vault::setup(&dir);
-    rdp::log_to(dir.join("logs").join("rdp.log"));
+    rdp::log_to(dir.join("logs"));
     let handle: Arc<std::sync::OnceLock<AppHandle>> = Arc::default();
     let h = handle.clone();
     let connect: transfer::Connect = Arc::new(move |tab| {
@@ -1394,6 +1407,7 @@ pub fn run() {
             rdp_resize,
             rdp_keys,
             rdp_keys_missed,
+            rdp_log,
             rdp_drop,
             rdp_ack,
             fs_list,

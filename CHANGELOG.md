@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.6.0
+
+- FTP works on networks with several internet lines, where every connection may leave with another address. Refused or
+  cut data connections are tried again on their own, and transfers continue where they stopped
+- FTP sessions really use the jump host that is set for them. Everything then goes through one SSH connection
+- Long FTP transfers and idle sessions are less likely to be dropped by routers
+- Opening folders over FTP and SFTP takes about half the requests, and folders seen before show at once
+- File lists have a ".." row that goes to the parent folder
+- Many tabs: scroll the tab bar with the wheel or its arrows, or pick a tab from the list at the end of the bar
+- Close all tabs, with one question instead of one for each tab
+- RDP logs: one file per day, deleted after 7 days
+
 ## 1.5.0
 
 - RDP on Windows: every shortcut goes to the server while its screen has the focus, also the Windows key, Alt+Tab,

@@ -37,17 +37,44 @@ pub struct Options {
 }
 
 static LOG: OnceLock<PathBuf> = OnceLock::new();
-/// Where `log` writes. Called once at start.
-pub fn log_to(path: PathBuf) {
-    let _ = LOG.set(path);
+/// Days that logs are kept.
+const LOG_DAYS: i32 = 7;
+/// The folder that `log` writes to. Called once at start.
+pub fn log_to(dir: PathBuf) {
+    clean_logs(&dir, jiff::Zoned::now().date());
+    let _ = LOG.set(dir);
+}
+/// The log of today. Every day has its own file.
+pub fn log_path() -> Option<PathBuf> {
+    Some(LOG.get()?.join(format!("rdp-{}.log", jiff::Zoned::now().date())))
+}
+/// Deletes logs that are too old, and the single file of older versions. Other files stay.
+fn clean_logs(dir: &std::path::Path, today: jiff::civil::Date) {
+    for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = f.file_name().to_string_lossy().into_owned();
+        let day = name.strip_prefix("rdp-").and_then(|n| n.split('.').next()?.parse::<jiff::civil::Date>().ok());
+        let old = day.is_some_and(|d| today.since(d).is_ok_and(|s| s.get_days() >= LOG_DAYS));
+        if old || matches!(name.as_str(), "rdp.log" | "rdp.old.log") {
+            let _ = std::fs::remove_file(f.path());
+        }
+    }
 }
 /// A small diagnostic log for bug reports. Never pass addresses, user names or passwords.
 pub fn log(line: impl std::fmt::Display) {
-    let Some(p) = LOG.get() else { return };
-    if std::fs::metadata(p).is_ok_and(|m| m.len() > 512 * 1024) {
-        let _ = std::fs::rename(p, p.with_extension("old.log"));
+    let Some(p) = log_path() else { return };
+    match std::fs::metadata(&p) {
+        Ok(m) if m.len() > 2 * 1024 * 1024 => {
+            let _ = std::fs::rename(&p, p.with_extension("old.log"));
+        }
+        // The first line of a day
+        Err(_) => {
+            if let Some(d) = p.parent() {
+                let _ = std::fs::create_dir_all(d);
+                clean_logs(d, jiff::Zoned::now().date())
+            }
+        }
+        _ => {}
     }
-    let _ = p.parent().map(std::fs::create_dir_all);
     if let Ok(mut f) = std::fs::File::options().create(true).append(true).open(p) {
         let _ = writeln!(f, "{} {line}", jiff::Zoned::now().strftime("%F %T%.3f"));
     }
@@ -476,4 +503,17 @@ fn explain(e: &(dyn std::error::Error + 'static)) -> String {
 #[test]
 fn sizes_are_even() {
     assert_eq!(size(1367), 1366);
+}
+
+#[test]
+fn old_logs_are_deleted() {
+    let d = tempfile::tempdir().unwrap();
+    let keep = ["rdp-2026-12-25.log", "rdp-2026-12-19.log", "rdp-notes.log", "server-1766.log"];
+    let gone = ["rdp-2026-12-18.log", "rdp-2026-11-25.old.log", "rdp.log", "rdp.old.log"];
+    for f in keep.iter().chain(&gone) {
+        std::fs::write(d.path().join(f), "").unwrap()
+    }
+    clean_logs(d.path(), jiff::civil::date(2026, 12, 25));
+    assert!(keep.iter().all(|f| d.path().join(f).exists()));
+    assert!(!gone.iter().any(|f| d.path().join(f).exists()));
 }

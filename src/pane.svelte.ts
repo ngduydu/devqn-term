@@ -67,6 +67,33 @@ export class Pane {
   /** Reads a folder. Selected files stay selected if they are still there. */
   async load(path: string) {
     const r = await invoke<Listing>('fs_list', { tab: this.tab, path });
+    if (this.tab) this.keep(r);
+    this.show(r);
+  }
+  /** Folders seen before, to show them at once while they are read again. */
+  private seen = new Map<string, Listing>();
+  private keep(r: Listing) {
+    const id = `${this.tab}\n${r.path}`;
+    this.seen.delete(id);
+    this.seen.set(id, r);
+    if (this.seen.size > 200) this.seen.delete(this.seen.keys().next().value!);
+  }
+  private async renew() {
+    const { path, tab } = this;
+    const here = () => this.path === path && this.tab === tab && !this.busy;
+    // Whoever clicks through quickly does not need every folder again
+    await new Promise(r => setTimeout(r, 250));
+    if (!here()) return;
+    try {
+      const r = await invoke<Listing>('fs_list', { tab, path });
+      if (!here()) return;
+      this.keep(r);
+      this.show(r);
+    } catch (e) {
+      if (here()) this.say(String(e), true);
+    }
+  }
+  private show(r: Listing) {
     const same = r.path === this.path;
     this.path = r.path;
     this.parent = r.parent;
@@ -81,6 +108,13 @@ export class Pane {
   }
   /** Returns whether the folder was opened. */
   async go(path: string) {
+    const known = path !== this.path && !this.busy && this.seen.get(`${this.tab}\n${path}`);
+    if (known) {
+      this.say('');
+      this.show(known);
+      this.renew();
+      return true;
+    }
     return (await this.run(t('Reading...'), async () => (await this.load(path), true))) ?? false;
   }
   async up() {

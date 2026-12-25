@@ -451,7 +451,9 @@ impl Queue {
                 Err(e) => {
                     i.error = format!("{e:#}");
                     i.tries += 1;
-                    pause = moved > first && i.tries < 4;
+                    // A cut data connection says nothing about the file, so it gets more chances
+                    let cut = e.is::<crate::ftp::Crossed>();
+                    pause = (cut || moved > first) && i.tries < if cut { 12 } else { 4 };
                     if pause { State::Waiting } else { State::Failed }
                 }
             };

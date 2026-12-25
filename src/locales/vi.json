@@ -550,5 +550,13 @@
   "Shortcuts: this computer": "Phím tắt: máy này",
   "Copying to the server. It shows the progress.": "Đang chép sang server. Tiến độ hiện trên server.",
   "Dropping files on a remote screen works on Windows only.": "Chỉ thả file vào màn hình từ xa được trên Windows.",
-  "The server did not take the files. Check that it allows copying files over the clipboard.": "Server không nhận file. Kiểm tra xem server có cho chép file qua clipboard không."
+  "The server did not take the files. Check that it allows copying files over the clipboard.": "Server không nhận file. Kiểm tra xem server có cho chép file qua clipboard không.",
+  "The server closed the data connection: {0}": "Server đã ngắt kết nối dữ liệu: {0}",
+  "The jump host closed the connection.": "Máy trung gian đã ngắt kết nối.",
+  "Close all tabs": "Đóng tất cả tab",
+  "Close {0} tabs?": "Đóng {0} tab?",
+  "{0} of them are connected.": "{0} tab trong số đó đang kết nối.",
+  "Earlier tabs": "Các tab bên trái",
+  "Later tabs": "Các tab bên phải",
+  "All tabs": "Tất cả tab"
 }

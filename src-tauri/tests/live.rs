@@ -245,7 +245,7 @@ fn size(var: &str, or: u16) -> u16 {
 fn rdp_shows_whole_frames() {
     let (Some((user, password, host, port)), Ok(secs)) = (parse("DQT_RDP"), std::env::var("DQT_WATCH")) else { return };
     let d = tempfile::tempdir().unwrap();
-    rdp::log_to(d.path().join("rdp.log"));
+    rdp::log_to(d.path().to_path_buf());
     let _ = tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .with_writer(std::io::stderr)
@@ -299,7 +299,7 @@ fn rdp_shows_whole_frames() {
     eprintln!(
         "{} frames\n{}",
         frames.load(Ordering::SeqCst),
-        std::fs::read_to_string(d.path().join("rdp.log")).unwrap()
+        std::fs::read_to_string(rdp::log_path().unwrap()).unwrap()
     );
 }
 
@@ -469,7 +469,7 @@ async fn ftp_round_trip() {
     let d = tempfile::tempdir().unwrap();
     let n = Arc::new(AtomicUsize::new(0));
     let trust = Arc::new(TrustStore::new(d.path()));
-    let l = Login { host, port, user, password, tls: std::env::var("DQT_FTPS").is_ok() };
+    let l = Login { host, port, user, password, tls: std::env::var("DQT_FTPS").is_ok(), via: None };
     let bad = Login { password: "x".into(), ..l.clone() };
     assert!(
         Ftp::open(bad, trust.clone(), asker(None, true, n.clone()))
@@ -500,8 +500,43 @@ async fn ftp_round_trip() {
     assert_eq!(f.read_text(&format!("{up}/t.txt")).await.unwrap(), "chào");
     f.write_text(&format!("{up}/t.txt"), "mới").await.unwrap();
     f.rename(&format!("{up}/t.txt"), &format!("{up}/u.txt")).await.unwrap();
-    assert!(std::fs::read(d.path().join("back/gốc/sub/a b.bin")).unwrap() == data);
+    let got = std::fs::read(d.path().join("back/gốc/sub/a b.bin")).unwrap();
+    let wrong: Vec<usize> = (0..data.len()).filter(|i| got.get(*i) != data.get(*i)).collect();
+    assert!(
+        got.len() == data.len() && wrong.is_empty(),
+        "{} of {} bytes, {} wrong from {:?} to {:?}",
+        got.len(),
+        data.len(),
+        wrong.len(),
+        wrong.first(),
+        wrong.last()
+    );
     assert_eq!(std::fs::read_to_string(d.path().join("back/gốc/t.txt")).unwrap(), "chào");
     f.remove(&up, true).await.unwrap();
     assert!(!f.exists(&up).await.unwrap());
+}
+
+/// DQT_FTP and DQT_SSH: every FTP connection goes through the SSH server.
+#[tokio::test(flavor = "multi_thread")]
+async fn ftp_through_a_jump_host() {
+    use devqn_term::ftp::{Ftp, Login};
+    let (Some((user, password, host, port)), Some(ssh)) = (parse("DQT_FTP"), parse("DQT_SSH")) else { return };
+    if std::env::var("DQT_JUMP").is_err() {
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let trust = Arc::new(TrustStore::new(d.path()));
+    let ask = asker(Some(ssh.1.clone()), true, Arc::default());
+    let target = Target { host: ssh.2.clone(), port: ssh.3, user: ssh.0.clone(), key_path: String::new() };
+    let hop = ssh::connect(&target, Some(ssh.1.clone()), false, trust.clone(), ask.clone(), None).await.unwrap();
+    let l = Login { host, port, user, password, tls: false, via: Some(Arc::new(hop.handle)) };
+    let f = files::Fs::Ftp(Arc::new(tokio::sync::Mutex::new(Ftp::open(l, trust, ask).await.unwrap())));
+    let home = f.real(".").await.unwrap();
+    let src = d.path().join("jump");
+    std::fs::create_dir_all(d.path().join("back")).unwrap();
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(src.join("a.bin"), vec![7u8; 5_000_000]).unwrap();
+    round_trip(&f, &src, &home, &d.path().join("back")).await;
+    assert_eq!(std::fs::read(d.path().join("back/jump/a.bin")).unwrap(), vec![7u8; 5_000_000]);
+    f.remove(&files::join(&home, "jump"), true).await.unwrap();
 }

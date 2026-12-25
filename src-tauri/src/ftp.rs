@@ -2,12 +2,14 @@
 use crate::{
     ask::AskFn,
     files::{Entry, Progress, join, pump},
+    ssh::{Verifier, socket_via},
     trust::TrustStore,
 };
 use anyhow::{Context, Result, anyhow, bail};
+use russh::client::Handle;
 use std::{
     str::FromStr,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, UNIX_EPOCH},
 };
 use suppaftp::{
@@ -18,8 +20,8 @@ use suppaftp::{
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite},
-    net::TcpStream,
-    time::timeout,
+    net::{TcpListener, TcpStream},
+    time::{Instant, sleep, timeout},
 };
 
 #[derive(Clone)]
@@ -29,6 +31,8 @@ pub struct Login {
     pub user: String,
     pub password: String,
     pub tls: bool,
+    /// The last jump host. Everything goes through its one SSH connection.
+    pub via: Option<Arc<Handle<Verifier>>>,
 }
 
 pub struct Ftp {
@@ -36,9 +40,12 @@ pub struct Ftp {
     trust: Arc<TrustStore>,
     ask: AskFn,
     conn: Option<AsyncRustlsFtpStream>,
+    data: Data,
     way: Way,
     /// `way` has worked once. Until then a failed listing tries the next one.
     settled: bool,
+    /// When the connection was last known to work.
+    used: Option<Instant>,
     /// The server speaks TLS from the first byte instead of greeting, as on port 990.
     implicit: bool,
 }
@@ -54,6 +61,130 @@ const WAYS: [Way; 5] = [
     (Mode::Active, false),
 ];
 const WAIT: Duration = Duration::from_secs(12);
+/// Networks with several internet lines may send every connection out with another address, and FTP servers refuse
+/// data connections that do not come from the address that signed in. Every try has a new chance to take the same line.
+const TRIES: usize = 16;
+/// A server that really has no working data port must not be asked forever.
+const PATIENCE: Duration = Duration::from_secs(20);
+
+/// The server refused or cut the data connection. Trying again may help.
+#[derive(Debug)]
+pub struct Crossed(pub String);
+impl std::fmt::Display for Crossed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for Crossed {}
+
+fn cut(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind::*;
+    matches!(e.kind(), ConnectionReset | ConnectionAborted | BrokenPipe | UnexpectedEof | NotConnected)
+}
+/// Whether this looks like a data connection that came from the wrong address.
+fn crossed(e: &FtpError) -> bool {
+    match e {
+        // 425 cannot open the data connection, 426 it was closed
+        FtpError::UnexpectedResponse(r) => matches!(r.status.code(), 425 | 426),
+        FtpError::ConnectionError(e) => cut(e),
+        // A listing that broke off, or TLS on a connection that the server closed
+        FtpError::BadResponse | FtpError::SecureError(_) => true,
+        _ => false,
+    }
+}
+/// A second handle to the data connection, and how long it took to connect. It must not live longer than the start of a
+/// transfer: the connection only closes when all handles are gone.
+type Data = Arc<Mutex<Option<(socket2::Socket, Duration)>>>;
+
+/// Ends when the server closed the data connection without using it. Some servers do that without a word and then keep
+/// waiting for a connection from the right address.
+async fn dropped(data: &Data) {
+    loop {
+        sleep(Duration::from_millis(30)).await;
+        let took = {
+            let mut d = data.lock().unwrap();
+            let Some((s, took)) = &*d else { continue };
+            match s.peek(&mut [std::mem::MaybeUninit::uninit()]) {
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
+                Ok(1..) => {
+                    // It is in use
+                    *d = None;
+                    continue;
+                }
+                _ => *took,
+            }
+        };
+        // An empty file or folder looks the same, but then the server also answers
+        return sleep(Duration::from_millis(400) + took * 4).await;
+    }
+}
+/// A data connection that is opened again, to the same port, each time the server closes it unused. This saves signing
+/// in again, which would fill up the connections that the server allows.
+async fn stubborn(host: String, port: u16) -> Result<TcpStream> {
+    let mut far = crate::ssh::dial(&host, port).await?;
+    let gate = TcpListener::bind(("127.0.0.1", 0)).await?;
+    let near = TcpStream::connect(gate.local_addr()?).await?;
+    let me = near.local_addr()?;
+    let mut inner = loop {
+        // Another program could connect first
+        let (s, from) = gate.accept().await?;
+        if from == me {
+            break s;
+        }
+    };
+    tokio::spawn(async move {
+        for _ in 0..TRIES * 2 {
+            let (mut one, mut two) = ([0], [0]);
+            tokio::select! {
+                r = far.peek(&mut one) => if matches!(r, Ok(1..)) { break },
+                // Also when the transfer was given up
+                _ = inner.peek(&mut two) => break,
+            }
+            sleep(Duration::from_millis(20)).await;
+            // An empty file ends the same way, but then the port is closed and this fails at once
+            match timeout(Duration::from_secs(4), TcpStream::connect((host.as_str(), port))).await {
+                Ok(Ok(s)) => far = s,
+                _ => return,
+            }
+        }
+        let _ = tokio::io::copy_bidirectional_with_sizes(&mut inner, &mut far, 256 * 1024, 256 * 1024).await;
+    });
+    Ok(near)
+}
+
+/// Runs a command that opens a data connection.
+async fn start<T>(data: &Data, f: impl Future<Output = Result<T, FtpError>>) -> Result<T, FtpError> {
+    *data.lock().unwrap() = None;
+    let r = tokio::select! {
+        r = f => r,
+        _ = dropped(data) => {
+            Err(FtpError::ConnectionError(std::io::ErrorKind::ConnectionReset.into()))
+        }
+    };
+    *data.lock().unwrap() = None;
+    r
+}
+
+/// Counts the tries for one data connection.
+struct Luck(usize, Instant);
+impl Luck {
+    fn new() -> Self {
+        Self(0, Instant::now())
+    }
+    /// Waits a moment before the next try. False if it is time to give up.
+    async fn again(&mut self) -> bool {
+        self.0 += 1;
+        if self.0 >= TRIES || self.1.elapsed() > PATIENCE {
+            return false;
+        }
+        sleep(Duration::from_millis(50 * self.0 as u64)).await;
+        true
+    }
+    /// The commands may be on the line that data hardly ever takes: sign in again now and then.
+    fn renew(&self) -> bool {
+        self.0 % 6 == 0
+    }
+}
 
 /// A path with a line break could inject another FTP command.
 fn safe(p: &str) -> Result<&str> {
@@ -85,9 +216,27 @@ fn wants_tls(text: &str) -> bool {
     ["tls", "ssl", "encrypt", "secure", "auth first", "cleartext"].iter().any(|w| t.contains(w))
 }
 
+/// Marks a transfer that the server cut off.
+fn broken(e: anyhow::Error) -> anyhow::Error {
+    match e.downcast_ref::<std::io::Error>() {
+        Some(io) if cut(io) => Crossed(t!("The server closed the data connection: {0}", io)).into(),
+        _ => e,
+    }
+}
+
 impl Ftp {
     pub async fn open(login: Login, trust: Arc<TrustStore>, ask: AskFn) -> Result<Self> {
-        let mut f = Self { login, trust, ask, conn: None, way: WAYS[0], settled: false, implicit: false };
+        let mut f = Self {
+            login,
+            trust,
+            ask,
+            conn: None,
+            data: Data::default(),
+            way: WAYS[0],
+            settled: false,
+            used: None,
+            implicit: false,
+        };
         f.implicit = f.login.port == 990;
         f.connect().await?;
         // Signing in proves little: most FTP problems only show when data is sent, so find out now what works
@@ -117,7 +266,7 @@ impl Ftp {
     /// Connects up to the sign-in, with TLS if it is on.
     async fn greet(&mut self) -> Result<AsyncRustlsFtpStream> {
         let l = self.login.clone();
-        let tcp = crate::ssh::dial(&l.host, l.port).await?;
+        let tcp = socket_via(l.via.as_deref(), &l.host, l.port).await?;
         if !self.implicit {
             let mut first = [0; 4];
             if timeout(WAIT, tcp.peek(&mut first)).await.is_err() {
@@ -162,36 +311,58 @@ impl Ftp {
                 .map_err(|e| anyhow!(t!("The FTP server did not answer: {0}", said(&e))))?
         };
         // A closed port must not hang the transfer
-        let mut c = c.passive_stream_builder(|to| {
+        // Servers behind NAT announce their private address; the data port is always on the host we already reached
+        let data = self.data.clone();
+        let mut c = c.passive_stream_builder(move |to| {
+            let (l, data) = (l.clone(), data.clone());
             Box::pin(async move {
-                match timeout(WAIT, TcpStream::connect(to)).await {
-                    Ok(r) => r.map_err(FtpError::ConnectionError),
-                    Err(_) => Err(FtpError::ConnectionError(std::io::ErrorKind::TimedOut.into())),
+                let new = tokio::spawn(async move {
+                    if l.via.is_none() {
+                        stubborn(l.host, to.port()).await
+                    } else {
+                        socket_via(l.via.as_deref(), &l.host, to.port()).await
+                    }
+                });
+                let begin = Instant::now();
+                match timeout(WAIT, new).await {
+                    Ok(Ok(Ok(s))) => {
+                        let copy = socket2::SockRef::from(&s).try_clone().ok();
+                        *data.lock().unwrap() = copy.map(|c| (c, begin.elapsed()));
+                        Ok(s)
+                    }
+                    Ok(Ok(r)) => r.map_err(|e| FtpError::ConnectionError(std::io::Error::other(format!("{e:#}")))),
+                    _ => Err(FtpError::ConnectionError(std::io::ErrorKind::TimedOut.into())),
                 }
             })
         });
-        // Servers behind NAT announce their private address; the data port is always on the host we already reached
         c.set_passive_nat_workaround(true);
         Ok(c)
     }
 
     async fn live(&mut self) -> Result<&mut AsyncRustlsFtpStream> {
         let ok = match &mut self.conn {
+            // Asking first costs a round trip, which is felt when opening folders
+            Some(_) if self.used.is_some_and(|t| t.elapsed() < Duration::from_secs(15)) => true,
             // Routers forget idle connections without a word, so do not wait long for the answer
             Some(c) => matches!(timeout(WAIT, c.noop()).await, Ok(Ok(_))),
             None => false,
         };
         if !ok {
             let again = self.conn.take().is_some();
-            if let Err(e) = self.connect().await {
-                // Servers with a small limit need a moment to notice that the old connection is gone
-                if !again && !self.settled || !e.to_string().contains("421") {
+            let mut tries = 0;
+            while let Err(e) = self.connect().await {
+                tries += 1;
+                // Servers with a small limit need a moment to notice that the old connection is gone, and one of several
+                // internet lines may be down
+                let full = e.to_string().contains("421") && tries < 2;
+                let line = !e.is::<Refused>() && tries < 3;
+                if !again && !self.settled || !(full || line) {
                     return Err(e);
                 }
-                tokio::time::sleep(Duration::from_secs(3)).await;
-                self.connect().await?
+                sleep(Duration::from_secs(if full { 3 } else { 1 })).await
             }
         }
+        self.used = Some(Instant::now());
         self.conn.as_mut().context(t!("not connected"))
     }
 
@@ -204,12 +375,41 @@ impl Ftp {
     }
 
     async fn lines(&mut self, dir: &str) -> Result<Vec<String>> {
+        let mut luck = Luck::new();
+        loop {
+            match self.lines_once(dir).await {
+                Err(e) if e.is::<Crossed>() && luck.again().await => {
+                    if luck.renew() {
+                        self.conn = None
+                    }
+                }
+                r => return r,
+            }
+        }
+    }
+    async fn lines_once(&mut self, dir: &str) -> Result<Vec<String>> {
         let mlsd = self.way.1;
-        let c = self.live().await?;
-        c.cwd(dir).await.map_err(|e| anyhow!(t!("Cannot open {0}: {1}", dir, said(&e))))?;
-        let r = timeout(WAIT * 5, async { if mlsd { c.mlsd(None).await } else { c.list(None).await } }).await;
+        self.live().await?;
+        let data = self.data.clone();
+        let c = self.conn.as_mut().context(t!("not connected"))?;
+        if let Err(e) = c.cwd(dir).await {
+            let why = t!("Cannot open {0}: {1}", dir, said(&e));
+            if matches!(e, FtpError::ConnectionError(_) | FtpError::BadResponse) {
+                self.conn = None;
+                bail!(Crossed(why))
+            }
+            bail!(why)
+        }
+        let r =
+            timeout(WAIT * 5, start(&data, async { if mlsd { c.mlsd(None).await } else { c.list(None).await } })).await;
         let e = match r {
             Ok(Ok(l)) => return Ok(l),
+            Ok(Err(e)) if crossed(&e) => {
+                if !matches!(e, FtpError::UnexpectedResponse(_)) {
+                    self.conn = None // the answer of the server may still be on its way
+                }
+                bail!(Crossed(t!("The server did not send the list of files: {0}", said(&e))))
+            }
             // A refusal, or a data port that cannot be reached: the connection itself is still fine
             Ok(Err(e @ (FtpError::UnexpectedResponse(_) | FtpError::ConnectionError(_)))) => {
                 bail!(t!("The server did not send the list of files: {0}", said(&e)))
@@ -228,6 +428,10 @@ impl Ftp {
             for (i, w) in WAYS[1..].iter().enumerate() {
                 if got.is_ok() {
                     break;
+                }
+                // The server cannot call back through a jump host
+                if w.0 == Mode::Active && self.login.via.is_some() {
+                    continue;
                 }
                 self.way = *w;
                 if let Some(c) = &mut self.conn {
@@ -280,11 +484,13 @@ impl Ftp {
             trust: self.trust.clone(),
             ask: self.ask.clone(),
             conn: None,
+            data: Data::default(),
             way: self.way,
             settled: self.settled,
+            used: None,
             implicit: self.implicit,
         };
-        f.connect().await?;
+        f.live().await?;
         Ok(f)
     }
 
@@ -296,16 +502,58 @@ impl Ftp {
         p: &Progress<'_>,
     ) -> Result<()> {
         safe(path)?;
-        self.live().await?;
-        // Take the connection out: if the transfer fails it is dropped, and the next call reconnects
-        let mut c = self.conn.take().context(t!("not connected"))?;
-        if offset > 0 {
-            c.resume_transfer(offset as usize).await?;
+        let mut luck = Luck::new();
+        loop {
+            self.live().await?;
+            // Take the connection out: if the transfer fails it is dropped, and the next call reconnects
+            let mut c = self.conn.take().context(t!("not connected"))?;
+            if offset > 0 {
+                c.resume_transfer(offset as usize).await?;
+            }
+            let mut s = match start(&self.data, c.retr_as_stream(path)).await {
+                Ok(s) => s,
+                Err(e) => {
+                    let why = t!("Cannot read {0}: {1}", path, said(&e));
+                    self.retry(c, &e, why, &mut luck).await?;
+                    continue;
+                }
+            };
+            // Some servers first say that they will send, and then close the connection
+            let moved = std::sync::atomic::AtomicU64::new(offset);
+            let count = |n| {
+                moved.store(n, std::sync::atomic::Ordering::Relaxed);
+                (p.report)(n)
+            };
+            let seen = Progress { report: &count, stop: p.stop.clone(), limit: p.limit };
+            let r = match pump(&mut s, out, offset, &seen).await {
+                Ok(()) => s.finish().await.map_err(|e| {
+                    let why = t!("The server reported a failed transfer: {0}", said(&e));
+                    if crossed(&e) { Crossed(why).into() } else { anyhow!(why) }
+                }),
+                Err(e) => Err(broken(e)),
+            };
+            match r {
+                Ok(()) => {
+                    self.conn = Some(c);
+                    return Ok(());
+                }
+                Err(e) if e.is::<Crossed>() && moved.into_inner() == offset && luck.again().await => {}
+                Err(e) => return Err(e),
+            }
         }
-        let mut s = c.retr_as_stream(path).await.map_err(|e| anyhow!(t!("Cannot read {0}: {1}", path, said(&e))))?;
-        pump(&mut s, out, offset, p).await?;
-        s.finish().await.map_err(|e| anyhow!(t!("The server reported a failed transfer: {0}", said(&e))))?;
-        self.conn = Some(c);
+    }
+
+    /// After a transfer that did not start: keeps the connection and returns if another try makes sense.
+    async fn retry(&mut self, c: AsyncRustlsFtpStream, e: &FtpError, why: String, luck: &mut Luck) -> Result<()> {
+        if !crossed(e) {
+            return Err(anyhow!(why));
+        }
+        if !luck.again().await {
+            return Err(Crossed(why).into());
+        }
+        if matches!(e, FtpError::UnexpectedResponse(_)) && !luck.renew() {
+            self.conn = Some(c)
+        }
         Ok(())
     }
 
@@ -317,16 +565,30 @@ impl Ftp {
         p: &Progress<'_>,
     ) -> Result<()> {
         safe(path)?;
-        self.live().await?;
-        let mut c = self.conn.take().context(t!("not connected"))?;
-        if offset > 0 {
-            c.resume_transfer(offset as usize).await?;
+        let mut luck = Luck::new();
+        loop {
+            self.live().await?;
+            let mut c = self.conn.take().context(t!("not connected"))?;
+            if offset > 0 {
+                c.resume_transfer(offset as usize).await?;
+            }
+            let mut s = match start(&self.data, c.put_with_stream(path)).await {
+                Ok(s) => s,
+                Err(e) => {
+                    let why = t!("Cannot write {0}: {1}", path, said(&e));
+                    self.retry(c, &e, why, &mut luck).await?;
+                    continue;
+                }
+            };
+            // Once data has left, only the caller can start again
+            pump(input, &mut s, offset, p).await.map_err(broken)?;
+            s.finish().await.map_err(|e| {
+                let why = t!("The server reported a failed transfer: {0}", said(&e));
+                if crossed(&e) { Crossed(why).into() } else { anyhow!(why) }
+            })?;
+            self.conn = Some(c);
+            return Ok(());
         }
-        let mut s = c.put_with_stream(path).await.map_err(|e| anyhow!(t!("Cannot write {0}: {1}", path, said(&e))))?;
-        pump(input, &mut s, offset, p).await?;
-        s.finish().await.map_err(|e| anyhow!(t!("The server reported a failed transfer: {0}", said(&e))))?;
-        self.conn = Some(c);
-        Ok(())
     }
 
     pub async fn mkdir(&mut self, p: &str) -> Result<()> {

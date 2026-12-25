@@ -130,7 +130,40 @@ pub async fn dial(host: &str, port: u16) -> Result<tokio::net::TcpStream> {
             _ => anyhow!(t!("Could not connect to {0}:{1}: {2}", host, port, e)),
         })?;
     let _ = s.set_nodelay(true);
+    // Routers forget connections that stay quiet, for example the one for FTP commands during a long transfer
+    let alive = socket2::TcpKeepalive::new().with_time(Duration::from_secs(30)).with_interval(Duration::from_secs(10));
+    let _ = socket2::SockRef::from(&s).set_tcp_keepalive(&alive);
     Ok(s)
+}
+
+/// Like `dial`, but through another SSH session if there is one. For libraries that insist on a real socket.
+pub async fn socket_via(via: Option<&Handle<Verifier>>, host: &str, port: u16) -> Result<tokio::net::TcpStream> {
+    let Some(h) = via else { return dial(host, port).await };
+    let channel = h
+        .channel_open_direct_tcpip(host, port.into(), "127.0.0.1", 0)
+        .await
+        .with_context(|| t!("The jump host could not reach {0}:{1}", host, port))?;
+    let gate = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+    let near = tokio::net::TcpStream::connect(gate.local_addr()?).await?;
+    let _ = near.set_nodelay(true);
+    let me = near.local_addr()?;
+    tokio::spawn(async move {
+        // Another program could connect first
+        while let Ok((mut s, from)) = gate.accept().await {
+            if from == me {
+                let _ = s.set_nodelay(true);
+                let (mut from_far, to_far) = channel.split();
+                {
+                    let mut far = tokio::io::join(from_far.make_reader(), to_far.make_writer());
+                    let _ = tokio::io::copy_bidirectional_with_sizes(&mut s, &mut far, 256 * 1024, 256 * 1024).await;
+                }
+                // Without this, a transfer that was given up would fill the SSH connection and stop everything in it
+                let _ = to_far.close().await;
+                return;
+            }
+        }
+    });
+    Ok(near)
 }
 
 /// A TCP connection, or a channel through another SSH session.
