@@ -1,0 +1,24 @@
+# Checks every push and pull request on Windows, where most people use the app. Builds no installer.
+name: ci
+on:
+  push: { branches: [main], paths-ignore: ['**.md', 'docs/**'] }
+  pull_request: { paths-ignore: ['**.md', 'docs/**'] }
+permissions: { contents: read }
+# A newer push replaces the check of the older one
+concurrency: { group: 'ci-${{ github.ref }}', cancel-in-progress: true }
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm run check
+      - run: npm run locales
+      - run: npm run build
+      - run: choco install nasm -y; echo "C:\Program Files\NASM" >> $env:GITHUB_PATH
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: src-tauri }
+      - run: cargo check --all-targets --locked --manifest-path src-tauri/Cargo.toml
