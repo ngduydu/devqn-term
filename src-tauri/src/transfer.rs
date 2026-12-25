@@ -1,6 +1,9 @@
 //! The transfer queue: copies files between this computer and any number of servers in the background.
 //! It knows nothing about the interface, so the tests drive it directly.
-use crate::files::{Entry, Fs, Limiter, Progress, copy};
+use crate::{
+    files::{Entry, Fs, Limiter, Progress, copy},
+    history::{Action, History, MAX_FILE, Mark, Was, hash},
+};
 use anyhow::{Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -76,6 +79,11 @@ pub struct Item {
     rename: bool,
     #[serde(skip)]
     tries: u8,
+    /// What was at the target is in the history, so the next attempt must not keep the half-written file.
+    #[serde(skip)]
+    kept: Option<Mark>,
+    #[serde(skip)]
+    action: Action,
     /// The state to take when an active transfer has stopped.
     #[serde(skip)]
     then: State,
@@ -100,6 +108,9 @@ pub struct Update {
 pub type Pending<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 /// Returns the file system of a tab, or `None` while it is not connected.
 pub type Connect = Arc<dyn Fn(String) -> Pending<Option<Fs>> + Send + Sync>;
+
+/// Tells the place and the name of a session, or `None` if the tab is gone.
+pub type PlaceOf = Arc<dyn Fn(&str) -> Option<(String, String)> + Send + Sync>;
 
 struct Inner {
     next: u64,
@@ -150,6 +161,9 @@ pub struct Queue {
     inner: Mutex<Inner>,
     connect: Connect,
     pub limit: Limiter,
+    history: std::sync::OnceLock<(Arc<History>, PlaceOf)>,
+    /// Set of the history for each batch.
+    sets: Mutex<HashMap<u64, u64>>,
 }
 
 /// Finished files kept in the list; older ones are dropped.
@@ -177,7 +191,38 @@ impl Queue {
             }),
             connect,
             limit: Limiter::default(),
+            history: Default::default(),
+            sets: Default::default(),
         })
+    }
+    /// From now on, what is replaced on servers is kept.
+    pub fn remember_in(&self, history: Arc<History>, place: PlaceOf) {
+        let _ = self.history.set((history, place));
+    }
+    pub fn new_batch(&self) -> u64 {
+        let mut q = self.inner.lock().unwrap();
+        q.next += 1;
+        q.next
+    }
+    fn set_of(&self, batch: u64, tab: &str, action: Action) -> Option<(&Arc<History>, u64)> {
+        let (h, place) = self.history.get()?;
+        if tab.is_empty() || !h.is_on() {
+            return None;
+        }
+        let mut sets = self.sets.lock().unwrap();
+        if let Some(s) = sets.get(&batch) {
+            return Some((h, *s));
+        }
+        let (place, name) = place(tab)?;
+        let s = h.begin(action, &place, &name, None);
+        sets.insert(batch, s);
+        Some((h, s))
+    }
+    /// Notes a folder that was created on a server.
+    pub fn made(&self, batch: u64, tab: &str, dir: &str, action: Action) {
+        if let Some((h, s)) = self.set_of(batch, tab, action) {
+            let _ = h.created(s, dir, None, Was { dir: true, ..Default::default() });
+        }
     }
 
     /// `limit` is in bytes per second, 0 for none.
@@ -230,12 +275,21 @@ impl Queue {
     /// Walks through the picked files and folders and adds every file. Transfers start while it is still walking.
     /// Returns the number of files.
     pub async fn add(self: &Arc<Self>, from: &str, to: &str, picks: Vec<Pick>, dir: &str, rule: Rule) -> Result<usize> {
+        self.add_as(from, to, picks, dir, rule, Action::Upload, self.new_batch()).await
+    }
+    /// Files of one batch are undone together.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn add_as(
+        self: &Arc<Self>,
+        from: &str,
+        to: &str,
+        picks: Vec<Pick>,
+        dir: &str,
+        rule: Rule,
+        action: Action,
+        batch: u64,
+    ) -> Result<usize> {
         let (a, b) = (self.fs(from).await?, self.fs(to).await?);
-        let batch = {
-            let mut q = self.inner.lock().unwrap();
-            q.next += 1;
-            q.next
-        };
         let mut have: HashMap<String, HashMap<String, Entry>> = HashMap::new();
         let mut todo = std::collections::VecDeque::new();
         for p in picks {
@@ -265,6 +319,7 @@ impl Queue {
                 match &old {
                     None => {
                         b.mkdir(&target).await?;
+                        self.made(batch, to, &target, action);
                         have.insert(target.clone(), HashMap::new());
                     }
                     Some(e) if !e.dir && !e.link => bail!(t!("{0} exists and is not a folder.", target)),
@@ -297,6 +352,8 @@ impl Queue {
                 adopted: false,
                 rename: false,
                 tries: 0,
+                kept: None,
+                action,
                 then: State::Stopped,
             };
             let state = if from == to && item.source == item.target {
@@ -404,7 +461,8 @@ impl Queue {
             let report = |n| done.store(n, Ordering::Relaxed);
             let p = Progress { report: &report, stop: stop.clone(), limit: Some(&self.limit) };
             started = true;
-            run(&a, &b, &mut item, &p, keep_time).await?;
+            let keep = self.set_of(item.batch, &to, item.action);
+            run(&a, &b, &mut item, &p, keep_time, keep).await?;
             self.give_back(&from, a);
             self.give_back(&to, b);
             Ok(())
@@ -432,6 +490,7 @@ impl Queue {
             let Some(i) = q.items.get_mut(&item.id) else { return };
             (i.target, i.size, i.modified, i.adopted) = (item.target, item.size, item.modified, item.adopted);
             i.rename = item.rename;
+            i.kept = item.kept;
             i.resume = item.resume || started;
             i.done = moved;
             let state = match &r {
@@ -638,7 +697,14 @@ fn numbered(name: &str, n: u32) -> String {
 }
 
 /// Transfers one file, continuing where an earlier attempt stopped.
-async fn run(a: &Fs, b: &Fs, i: &mut Item, p: &Progress<'_>, keep_time: bool) -> Result<()> {
+async fn run(
+    a: &Fs,
+    b: &Fs,
+    i: &mut Item,
+    p: &Progress<'_>,
+    keep_time: bool,
+    keep: Option<(&Arc<History>, u64)>,
+) -> Result<()> {
     if i.rename {
         let cut = i.target.rfind(['/', '\\']).map_or(0, |n| n + 1);
         let (dir, name) = (i.target[..cut].to_string(), i.target[cut..].to_string());
@@ -669,10 +735,17 @@ async fn run(a: &Fs, b: &Fs, i: &mut Item, p: &Progress<'_>, keep_time: bool) ->
     } else {
         0
     };
+    if let (Some((h, set)), None) = (keep, i.kept) {
+        i.kept = Some(match i.old.is_none() && !i.resume {
+            true => h.before_new(set, &i.target)?,
+            false => h.before(set, b, &i.target).await?,
+        })
+    }
     i.resume = true;
     (p.report)(offset);
     copy(a, &i.source, b, &temp, offset, p).await?;
-    if let Ok(Some(s)) = b.stat(&temp).await
+    let left = b.stat(&temp).await.ok().flatten();
+    if let Some(s) = &left
         && s.size != i.size
     {
         // The source may have grown meanwhile, like a log file
@@ -682,11 +755,18 @@ async fn run(a: &Fs, b: &Fs, i: &mut Item, p: &Progress<'_>, keep_time: bool) ->
         }
         i.size = s.size
     }
-    if keep_time && i.modified > 0 {
-        let _ = b.set_modified(&temp, i.modified).await;
-    }
+    let dated = keep_time && i.modified > 0 && b.set_modified(&temp, i.modified).await.is_ok();
     if temp != i.target {
         b.rename(&temp, &i.target).await?
+    }
+    if let (Some((h, _)), Some(m)) = (keep, i.kept) {
+        // Some servers tell no times, so remember the content to recognise it later
+        let sum = match a.is_local() && i.size <= MAX_FILE {
+            true => tokio::fs::read(&i.source).await.ok().map(|b| hash(&b)),
+            false => None,
+        };
+        let is = left.map(|s| Was { hash: sum, modified: if dated { i.modified } else { s.modified }, ..s.into() });
+        h.finish(m, Some(is.unwrap_or(Was { size: i.size, ..Default::default() })))?
     }
     Ok(())
 }

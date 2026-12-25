@@ -4,6 +4,7 @@ pub mod ask;
 pub mod edit;
 pub mod files;
 pub mod ftp;
+pub mod history;
 pub mod import;
 pub mod keyboard;
 pub mod net;
@@ -24,6 +25,7 @@ use anyhow::Context;
 use ask::{AskFn, AskKind, Asks, Reply, asker};
 use base64::Engine;
 use files::{Entry, Fs, Listing};
+use history::{Action, Check, History, Report, Was};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -61,6 +63,8 @@ struct Terminal {
     fs: Arc<tokio::sync::Mutex<Option<Fs>>>,
     tunnels: Arc<Mutex<HashMap<String, CancellationToken>>>,
     stop: CancellationToken,
+    /// For the history: where this goes, and the name of the session.
+    place: (String, String),
 }
 #[derive(Clone)]
 struct Ssh {
@@ -81,6 +85,7 @@ struct Core {
     opening: Mutex<HashMap<String, CancellationToken>>,
     jobs: Mutex<HashMap<String, CancellationToken>>,
     queue: Arc<Queue>,
+    history: Arc<History>,
     /// The small file servers, by kind.
     servers: Mutex<HashMap<String, Server>>,
     /// Tunnels with a connection of their own, by id. They need no open tab.
@@ -413,10 +418,10 @@ async fn open_terminal(
     let (ssh, stream, shell, hop) =
         tokio::select! { r = work => r.map_err(text)?, _ = stop.cancelled() => return Err(t!("Cancelled.")) };
     let tunnels = Arc::default();
-    c.terminals
-        .lock()
-        .unwrap()
-        .insert(tab.clone(), Terminal { tx, flow: flow.clone(), ssh: ssh.clone(), fs, tunnels, stop: stop.clone() });
+    c.terminals.lock().unwrap().insert(
+        tab.clone(),
+        Terminal { tx, flow: flow.clone(), ssh: ssh.clone(), fs, tunnels, stop: stop.clone(), place: place_of(&node) },
+    );
     c.queue.retry_tab(&tab);
     if ssh.is_some() {
         for t in node.opt.tunnels.iter().filter(|t| t.auto).cloned() {
@@ -1051,9 +1056,14 @@ fn vnc_send(c: State<Core>, request: Request) {
         let _ = t.send(d.clone());
     }
 }
+/// The page speaks VNC itself, so it needs this password. It never gets those of other kinds of sessions.
 #[tauri::command(async)]
-fn vnc_password(id: String) -> Option<String> {
-    vault::get(&id)
+fn vnc_password(c: State<Core>, id: String) -> Option<String> {
+    let mut vnc = false;
+    for n in c.store.lock().unwrap().load().ok()?.0 {
+        n.walk(&mut |x| vnc |= x.id == id && x.kind == Kind::Vnc)
+    }
+    vnc.then(|| vault::get(&id)).flatten()
 }
 
 // ---- Tools ----
@@ -1319,6 +1329,31 @@ async fn fs_list(c: State<'_, Core>, tab: String, path: String) -> R<Listing> {
     fs_of(&c, &tab).await?.open(&path).await.map_err(text)
 }
 
+/// Where a session goes. SSH and SFTP see the same files.
+fn place_of(n: &Node) -> (String, String) {
+    let kind = if n.kind == Kind::Ftp { "ftp" } else { "ssh" };
+    (format!("{kind}:{}@{}:{}", n.user, n.host.to_lowercase(), n.port), n.name.clone())
+}
+fn place_at(c: &Core, tab: &str) -> Option<(String, String)> {
+    c.terminals.lock().unwrap().get(tab).map(|t| t.place.clone())
+}
+/// Changes one file on a server and keeps the old one.
+async fn keeping(
+    c: &Core,
+    tab: &str,
+    fs: &Fs,
+    path: &str,
+    change: impl AsyncFnOnce(&Fs) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let Some((place, name)) = place_at(c, tab).filter(|_| c.history.is_on()) else { return change(fs).await };
+    let set = c.history.begin(Action::Edit, &place, &name, None);
+    let m = c.history.before(set, fs, path).await?;
+    change(fs).await?;
+    // The content shows later whether somebody else changed the file
+    let sum = fs.read_bytes(path, history::MAX_FILE).await.ok().map(|b| history::hash(&b));
+    c.history.after(m, fs, path, sum).await
+}
+
 /// Runs something that `cancel_job` can stop.
 async fn job<T>(c: &Core, id: &str, f: impl AsyncFnOnce(CancellationToken) -> anyhow::Result<T>) -> R<T> {
     let stop = CancellationToken::new();
@@ -1361,13 +1396,19 @@ async fn fs_compare(
     let (a, b) = (fs_of(&c, &from).await?, fs_of(&c, &to).await?);
     job(&c, &id, async |stop| transfer::compare(&a, &source, &b, &target, &stop).await).await
 }
+/// Things on a server are kept in the history. If some cannot be kept, nothing is deleted without `force`, and their
+/// paths are returned.
 #[tauri::command]
-async fn fs_delete(c: State<'_, Core>, tab: String, picks: Vec<Pick>) -> R<()> {
+async fn fs_delete(c: State<'_, Core>, tab: String, picks: Vec<Pick>, force: bool) -> R<Vec<String>> {
     let s = fs_of(&c, &tab).await?;
+    if let Some((place, name)) = place_at(&c, &tab).filter(|_| c.history.is_on()) {
+        let picks: Vec<_> = picks.into_iter().map(|p| (p.path, p.dir)).collect();
+        return c.history.delete(&s, &place, &name, &picks, force).await.map_err(text);
+    }
     for p in picks {
         s.remove(&p.path, p.dir).await.map_err(text)?
     }
-    Ok(())
+    Ok(vec![])
 }
 /// Creates a folder and returns its path.
 #[tauri::command]
@@ -1386,7 +1427,14 @@ async fn fs_rename(c: State<'_, Core>, tab: String, from: String, dir: String, n
     if to.to_lowercase() != from.to_lowercase() && s.exists(&to).await.map_err(text)? {
         return Err(t!("{0} already exists.", name));
     }
-    s.rename(&from, &to).await.map_err(text)
+    s.rename(&from, &to).await.map_err(text)?;
+    if let Some((place, name)) = place_at(&c, &tab).filter(|_| c.history.is_on())
+        && let Ok(Some(is)) = s.stat(&to).await
+    {
+        let set = c.history.begin(Action::Rename, &place, &name, None);
+        c.history.created(set, &to, Some(&from), Was::from(is)).map_err(text)?
+    }
+    Ok(())
 }
 #[tauri::command]
 async fn fs_read(c: State<'_, Core>, tab: String, path: String) -> R<Response> {
@@ -1394,7 +1442,8 @@ async fn fs_read(c: State<'_, Core>, tab: String, path: String) -> R<Response> {
 }
 #[tauri::command]
 async fn fs_write(c: State<'_, Core>, tab: String, path: String, content: String) -> R<()> {
-    fs_of(&c, &tab).await?.write_text(&path, &content).await.map_err(text)
+    let s = fs_of(&c, &tab).await?;
+    keeping(&c, &tab, &s, &path, async |s| s.write_text(&path, &content).await).await.map_err(text)
 }
 /// `files` and `dirs` also change what is inside the picked folders.
 #[tauri::command]
@@ -1442,6 +1491,98 @@ async fn transfer_add(
     rule: transfer::Rule,
 ) -> R<usize> {
     c.queue.add(&from, &to, picks, &dir, rule).await.map_err(text)
+}
+
+// ---- History ----
+#[derive(Serialize)]
+struct Shown {
+    #[serde(flatten)]
+    set: history::Set,
+    /// A tab is connected to this place, so it can be undone right away.
+    online: bool,
+}
+#[tauri::command]
+fn history_list(c: State<Core>) -> Vec<Shown> {
+    let here: std::collections::HashSet<String> =
+        c.terminals.lock().unwrap().values().map(|t| t.place.0.clone()).collect();
+    c.history.sets().into_iter().map(|set| Shown { online: here.contains(&set.head.place), set }).collect()
+}
+/// The present content of an item, empty if it is gone.
+#[tauri::command]
+async fn history_now(c: State<'_, Core>, id: u64, item: usize) -> R<Response> {
+    let (_, fs) = fs_for(&c, id).await?;
+    let set = c.history.set(id).map_err(text)?;
+    let path = &set.items.get(item).ok_or(t!("This entry is no longer in the history."))?.path;
+    let there = fs.stat(path).await.map_err(text)?.is_some_and(|s| !s.dir);
+    let b = if there { fs.read_bytes(path, history::MAX_FILE).await.map_err(text)? } else { vec![] };
+    Ok(Response::new(b))
+}
+/// Whether an FTP session is encrypted. True for everything else that has files.
+#[tauri::command]
+async fn files_encrypted(c: State<'_, Core>, tab: String) -> R<bool> {
+    Ok(match fs_of(&c, &tab).await? {
+        Fs::Ftp(f) => f.lock().await.encrypted(),
+        _ => true,
+    })
+}
+#[tauri::command]
+fn history_place(c: State<Core>, tab: String) -> Option<String> {
+    place_at(&c, &tab).map(|p| p.0)
+}
+/// The files of any tab that is connected to the place of a set.
+async fn fs_for(c: &Core, id: u64) -> R<(String, Fs)> {
+    let head = c.history.set(id).map_err(text)?.head;
+    let tab = c.terminals.lock().unwrap().iter().find(|(_, t)| t.place.0 == head.place).map(|(k, _)| k.clone());
+    let tab = tab.ok_or(t!("Connect to {0} first.", head.name))?;
+    let fs = fs_of(c, &tab).await?;
+    Ok((tab, fs))
+}
+#[tauri::command]
+async fn history_check(c: State<'_, Core>, id: u64) -> R<Vec<Check>> {
+    let (_, fs) = fs_for(&c, id).await?;
+    c.history.check(id, &fs).await.map_err(text)
+}
+#[tauri::command]
+async fn history_undo(c: State<'_, Core>, id: u64, picks: Vec<usize>, force: Vec<usize>) -> R<Report> {
+    let (tab, fs) = fs_for(&c, id).await?;
+    let set = c.history.set(id).map_err(text)?;
+    if picks.iter().filter_map(|n| set.items.get(*n)).any(|i| c.queue.busy_with(&tab, &i.path)) {
+        return Err(t!("Files of this entry are still being transferred. Wait for them, or stop them."));
+    }
+    c.history.undo(id, &picks, &force, &fs).await.map_err(text)
+}
+/// The kept content of an item, for the comparison.
+#[tauri::command]
+async fn history_read(c: State<'_, Core>, id: u64, item: usize) -> R<Response> {
+    c.history.ready().await;
+    Ok(Response::new(kept(&c, id, item).map_err(text)?))
+}
+#[tauri::command]
+async fn history_save(c: State<'_, Core>, id: u64, item: usize, path: PathBuf) -> R<()> {
+    c.history.ready().await;
+    let b = kept(&c, id, item).map_err(text)?;
+    tokio::fs::write(path, b).await.map_err(text)
+}
+fn kept(c: &Core, id: u64, item: usize) -> anyhow::Result<Vec<u8>> {
+    let set = c.history.set(id)?;
+    let was = set.items.get(item).and_then(|i| i.before.as_ref()).and_then(|b| b.hash.as_deref());
+    c.history.content(was.context(t!("The kept copy is missing."))?)
+}
+/// Without ids, everything goes.
+#[tauri::command(async)]
+fn history_forget(c: State<Core>, ids: Vec<u64>) {
+    let ids = if ids.is_empty() { c.history.sets().iter().map(|s| s.head.id).collect() } else { ids };
+    c.history.forget(&ids);
+    c.history.prune()
+}
+/// Bytes in use, and whether they are encrypted.
+#[tauri::command(async)]
+fn history_size(c: State<Core>) -> (u64, bool) {
+    (c.history.size(), c.history.sealed())
+}
+#[tauri::command]
+fn history_setup(c: State<Core>, on: bool, max_mb: u64, days: u64) {
+    c.history.configure(on, max_mb.clamp(50, 1 << 20) << 20, days.clamp(1, 3650))
 }
 #[tauri::command]
 async fn transfer_do(c: State<'_, Core>, action: String, ids: Vec<u64>) -> R<()> {
@@ -1504,6 +1645,12 @@ fn data_dir() -> PathBuf {
 
 pub fn run() {
     let dir = data_dir();
+    // Host names and user names are nobody else's business on a shared computer. On Windows the profile is private
+    #[cfg(unix)]
+    {
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700));
+    }
     edit::clean(&dir.join("edit"));
     vault::setup(&dir);
     rdp::log_to(dir.join("logs"));
@@ -1513,8 +1660,23 @@ pub fn run() {
         let app = h.get().cloned();
         Box::pin(async move { fs_of(&app?.state::<Core>(), &tab).await.ok() })
     });
+    let queue = Queue::new(connect);
+    let history = History::open(&dir);
+    let h = handle.clone();
+    queue.remember_in(history.clone(), Arc::new(move |tab| place_at(&h.get()?.state::<Core>(), tab)));
+    let kept = history.clone();
+    std::thread::spawn(move || {
+        kept.set_key(vault::history_key());
+        loop {
+            // Not right away: the settings with the limits come from the page
+            std::thread::sleep(std::time::Duration::from_secs(120));
+            kept.prune();
+            std::thread::sleep(std::time::Duration::from_secs(3600))
+        }
+    });
     let core = Core {
-        queue: Queue::new(connect),
+        queue,
+        history,
         store: Mutex::new(Store::new(&dir)),
         trust: Arc::new(TrustStore::new(&dir)),
         terminals: Default::default(),
@@ -1616,6 +1778,17 @@ pub fn run() {
             reveal_local,
             edit_outside,
             transfer_add,
+            history_list,
+            history_place,
+            history_now,
+            files_encrypted,
+            history_check,
+            history_undo,
+            history_read,
+            history_save,
+            history_forget,
+            history_size,
+            history_setup,
             transfer_do,
             transfer_resolve,
             transfer_setup,

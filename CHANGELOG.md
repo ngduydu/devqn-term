@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.10.0
+
+- Undo for servers: what you replace, edit, rename or delete over SFTP or FTP is kept, and a whole upload goes back with
+  one click. You see what will happen first, files that someone changed since are left alone, and an undo can be undone.
+  Nothing is installed on the server
+- Earlier versions of a file: compare them with the present one, or save them
+- The kept copies are encrypted with a key in the keychain of your system
+- FTP sessions without encryption say so
+- VNC gets what you copied only when you paste, not whenever its window has the focus
+- The page of the app can only ask for the passwords of VNC sessions, which it needs. All others stay in the backend
+- On macOS and Linux, only you can open the data folder
+
 ## 1.9.0
 
 - Tunnels work without opening a session: one window lists the tunnels of every server, and each one starts with a

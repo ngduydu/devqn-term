@@ -6,6 +6,7 @@
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import AskDialog from './AskDialog.svelte';
   import ConflictDialog from './ConflictDialog.svelte';
+  import HistoryDialog from './HistoryDialog.svelte';
   import Home from './Home.svelte';
   import Icon from './Icon.svelte';
   import ImportDialog from './ImportDialog.svelte';
@@ -53,6 +54,7 @@
     unlock,
     walk
   } from './state.svelte';
+  import { setupHistory, showHistory, view } from './history.svelte';
   import { detect, setLanguage, t } from './i18n.svelte';
   import { launch, running } from './tunnels.svelte';
   import { setup, transfers, unfinished } from './transfers.svelte';
@@ -279,6 +281,7 @@
     { name: t('Tools'), icon: 'tools', run: () => (panel = 'tools') },
     { name: t('Settings'), icon: 'gear', run: () => (panel = 'settings'), hint: 'Ctrl+,' },
     { name: t('Tunnels'), icon: 'tunnel', run: () => tunnels() },
+    { name: t('History of all servers'), icon: 'undo', run: () => void showHistory() },
     ...[1, 2, 4].map(n => ({ name: n === 1 ? t('One pane') : t('{0} panes', n), icon: 'split', run: () => split(n) }))
   ]);
   function keys(e: KeyboardEvent) {
@@ -414,6 +417,7 @@
       settings.language ||= detect();
       await setLanguage(settings.language);
       setup();
+      setupHistory();
       shells = await invoke('list_shells');
       try {
         const r = await invoke<{ sessions: Node[]; from_backup: boolean }>('load_sessions');
@@ -819,6 +823,7 @@
 {:else if panel === 'run'}<RunDialog onclose={() => (panel = null)} />
 {:else if panel === 'palette'}<Palette {actions} onclose={() => (panel = null)} />
 {:else if panel === 'tunnels'}<TunnelDialog from={carrier} onclose={() => (panel = null)} />{/if}
+{#if view.now}<HistoryDialog place={view.now.place} path={view.now.path} onclose={() => (view.now = null)} />{/if}
 <ConflictDialog />
 {#if toasts.length}<div class="toasts" role="status">
     {#each toasts as x (x.id)}<div class={{ bad: x.bad }}>{x.text}</div>{/each}

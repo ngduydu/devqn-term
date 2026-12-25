@@ -40,6 +40,7 @@ On macOS and Linux, [build it yourself](#build) for now.
 - Drag and drop, also from the desktop; background queue with speed, time left, pause, parallel files and a speed limit
 - Interrupted transfers continue where they stopped, also after the connection was lost
 - Existing files: ask, replace, replace if newer, resume, keep both or skip
+- **Undo for servers**: a whole upload, an edit or a deletion goes back with one click, also over FTP and with nothing installed on the server
 - Show differences, synchronize folders with a preview, compare two text files and merge changes
 - Edit in the built-in editor with syntax colors, or in your own program with upload on every save
 - Auto upload: save a file here and it is on the server, folders included
@@ -82,6 +83,7 @@ While a remote desktop has the keyboard, keys go to the remote computer.
 - An optional master password also encrypts them (Argon2id, AES-256-GCM) and is asked when the app starts.
 - The file servers are off until you start one, share one folder, and are read only unless you allow uploads.
 - The first time you connect, you are shown the key or certificate of the server. If it changes later, you are warned.
+- Copies kept for undo stay on your computer, encrypted with a key in the keychain.
 - No telemetry, no account, no cloud. The app only connects to the servers you open.
 - Telnet, FTP without TLS and VNC are not encrypted. Use them through a tunnel or on a network you trust.
 

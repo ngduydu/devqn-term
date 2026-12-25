@@ -2,6 +2,7 @@
 //! It only adds and replaces files. Nothing is ever deleted on the server.
 use crate::{
     files::Fs,
+    history::Action,
     transfer::{Pick, Queue, Rule},
 };
 use anyhow::{Result, bail};
@@ -91,11 +92,12 @@ pub async fn start(
                     .map(|(p, _)| p.clone())
                     .collect();
                 last = now;
+                let batch = queue.new_batch();
                 for p in ready {
                     if stop.is_cancelled() {
                         break;
                     }
-                    if upload(&queue, &job, &p, &mut known).await? {
+                    if upload(&queue, &job, &p, &mut known, batch).await? {
                         sent.insert(p.clone(), last[&p]);
                     }
                 }
@@ -116,14 +118,16 @@ pub async fn start(
 }
 
 /// Queues one file. False if an earlier version of it is still on its way.
-async fn upload(queue: &Arc<Queue>, job: &Job, file: &Path, known: &mut HashSet<String>) -> Result<bool> {
+async fn upload(queue: &Arc<Queue>, job: &Job, file: &Path, known: &mut HashSet<String>, batch: u64) -> Result<bool> {
     let inside = file.strip_prefix(&job.root)?;
     let to = queue.fs(&job.tab).await?;
     let mut dir = job.target.clone();
     for part in inside.parent().into_iter().flat_map(Path::components) {
         dir = to.join(&dir, &part.as_os_str().to_string_lossy());
         if !known.contains(&dir) {
-            make(&to, &dir).await?;
+            if make(&to, &dir).await? {
+                queue.made(batch, &job.tab, &dir, Action::Auto)
+            }
             known.insert(dir.clone());
         }
     }
@@ -132,17 +136,19 @@ async fn upload(queue: &Arc<Queue>, job: &Job, file: &Path, known: &mut HashSet<
         return Ok(false);
     }
     let pick = Pick { path: file.to_string_lossy().into_owned(), name, dir: false, to: None };
-    match queue.add("", &job.tab, vec![pick], &dir, Rule::Replace).await {
+    match queue.add_as("", &job.tab, vec![pick], &dir, Rule::Replace, Action::Auto, batch).await {
         // Deleted between looking and uploading
         Err(_) if !file.exists() => Ok(true),
         r => r.map(|_| true),
     }
 }
-async fn make(to: &Fs, dir: &str) -> Result<()> {
-    if !to.exists(dir).await? {
+/// Creates a folder if it is missing. True if it did.
+async fn make(to: &Fs, dir: &str) -> Result<bool> {
+    let new = !to.exists(dir).await?;
+    if new {
         to.mkdir(dir).await?
     }
-    Ok(())
+    Ok(new)
 }
 
 #[cfg(test)]

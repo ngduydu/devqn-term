@@ -8,6 +8,7 @@
   import FindDialog from './FindDialog.svelte';
   import Icon from './Icon.svelte';
   import { decode, fold, settings, size, ui, when } from './state.svelte';
+  import { showHistory } from './history.svelte';
   import { t } from './i18n.svelte';
   import { dragged, panes, type Pane, type SortKey } from './pane.svelte';
   import { onArrive, transfer } from './transfers.svelte';
@@ -154,6 +155,7 @@
     else if (e.key === 'Enter' && pane.sel.length) onsend?.();
     else if (mod && e.code === 'KeyA') pane.picked = new Set(pane.shown.map(x => x.path));
     else if (mod && e.code === 'KeyF') filtering = true;
+    else if (mod && e.code === 'KeyZ' && pane.tab) showHistory(pane.tab);
     else if (mod && e.code === 'KeyC') copyPath();
     else if (e.key.length === 1 && !mod && !e.altKey) {
       // Typing jumps to a name
@@ -484,6 +486,7 @@
             {t('Edit in another program')}{#if f4Outside}<kbd>F4</kbd>{/if}
           </button>{/if}
         {#if !pane.tab}<button onclick={() => openLocal(one)}>{t('Open with its program')}</button>{/if}
+        {#if pane.tab}<button onclick={() => showHistory(pane.tab, one.path)}>{t('Earlier versions')}</button>{/if}
       {/if}
       <hr />
       <button onclick={() => pane.rename()} disabled={!one}>{t('Rename')}<kbd>F2</kbd></button>

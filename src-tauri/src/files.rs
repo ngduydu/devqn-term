@@ -125,6 +125,7 @@ pub struct Stat {
     pub size: u64,
     /// 0 when unknown.
     pub modified: u64,
+    pub mode: Option<u32>,
 }
 
 fn local_path(p: &str) -> Result<PathBuf> {
@@ -262,7 +263,13 @@ impl Fs {
     pub async fn stat(&self, path: &str) -> Result<Option<Stat>> {
         match self {
             Self::Local => match tokio::fs::metadata(path).await {
-                Ok(m) => Ok(Some(Stat { dir: m.is_dir(), size: m.len(), modified: secs(m.modified()) })),
+                Ok(m) => {
+                    #[cfg(unix)]
+                    let mode = Some(std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o7777);
+                    #[cfg(not(unix))]
+                    let mode = None;
+                    Ok(Some(Stat { dir: m.is_dir(), size: m.len(), modified: secs(m.modified()), mode }))
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
                 Err(e) => Err(e.into()),
             },
@@ -271,11 +278,12 @@ impl Fs {
                     return Ok(None);
                 }
                 let m = s.metadata(path).await?;
-                Ok(Some(Stat { dir: m.is_dir(), size: m.len(), modified: secs(m.modified()) }))
+                let mode = m.permissions.map(|p| p & 0o7777);
+                Ok(Some(Stat { dir: m.is_dir(), size: m.len(), modified: secs(m.modified()), mode }))
             }
             Self::Ftp(f) => {
                 if let Some(size) = f.lock().await.size(path).await? {
-                    return Ok(Some(Stat { dir: false, size, modified: 0 }));
+                    return Ok(Some(Stat { dir: false, size, modified: 0, mode: None }));
                 }
                 let (d, n) = path.trim_end_matches('/').rsplit_once('/').unwrap_or(("", path));
                 let list = self.list(if d.is_empty() { "/" } else { d }).await?;
@@ -283,6 +291,7 @@ impl Fs {
                     dir: e.dir,
                     size: e.size,
                     modified: e.modified,
+                    mode: e.mode,
                 }))
             }
         }
@@ -424,8 +433,29 @@ impl Fs {
         }
     }
 
+    /// Deletes one file or one empty folder, on this computer too without the recycle bin.
+    pub async fn remove_now(&self, path: &str, is_dir: bool) -> Result<()> {
+        match self {
+            Self::Local if is_dir => Ok(tokio::fs::remove_dir(path).await?),
+            Self::Local => Ok(tokio::fs::remove_file(path).await?),
+            Self::Sftp(s) => Ok(if is_dir { s.remove_dir(path).await? } else { s.remove_file(path).await? }),
+            Self::Ftp(f) => f.lock().await.rm(path, is_dir).await,
+        }
+    }
+
+    /// The whole file. Fails if it is larger than `limit`.
+    pub async fn read_bytes(&self, path: &str, limit: u64) -> Result<Vec<u8>> {
+        let mut tries = 0;
+        loop {
+            let mut out = Limited(vec![], limit as usize);
+            match self.get(path, 0, &mut out, &Progress::silent()).await {
+                Err(e) if e.is::<crate::ftp::Crossed>() && tries < 12 => tries += 1,
+                r => return r.map(|_| out.0),
+            }
+        }
+    }
     pub async fn read_text(&self, path: &str) -> Result<String> {
-        let mut out = Limited(vec![]);
+        let mut out = Limited(vec![], EDIT_LIMIT);
         self.get(path, 0, &mut out, &Progress::silent()).await.map_err(|e| {
             if out.0.len() > EDIT_LIMIT {
                 anyhow!(t!("This file is larger than 2 MB. Download it to open it."))
@@ -436,9 +466,13 @@ impl Fs {
         String::from_utf8(out.0).ok().context(t!("This is not a UTF-8 text file. Download it to open it."))
     }
     pub async fn write_text(&self, path: &str, text: &str) -> Result<()> {
+        self.write_bytes(path, text.as_bytes()).await
+    }
+    /// Replaces a file, or creates it.
+    pub async fn write_bytes(&self, path: &str, bytes: &[u8]) -> Result<()> {
         let mut tries = 0;
         loop {
-            match self.put(path, 0, &mut text.as_bytes(), &Progress::silent()).await {
+            match self.put(path, 0, &mut &*bytes, &Progress::silent()).await {
                 Err(e) if e.is::<crate::ftp::Crossed>() && tries < 12 => tries += 1,
                 r => return r,
             }
@@ -541,12 +575,12 @@ fn wild(pattern: &str, name: &str) -> bool {
 }
 
 const EDIT_LIMIT: usize = 2 * 1024 * 1024;
-/// A buffer that fails once a file is too large for the built-in editor.
-struct Limited(Vec<u8>);
+/// A buffer that fails once a file is too large.
+struct Limited(Vec<u8>, usize);
 impl AsyncWrite for Limited {
     fn poll_write(mut self: Pin<&mut Self>, _: &mut TaskContext<'_>, b: &[u8]) -> Poll<std::io::Result<usize>> {
         self.0.extend_from_slice(b);
-        Poll::Ready(if self.0.len() > EDIT_LIMIT { Err(std::io::ErrorKind::FileTooLarge.into()) } else { Ok(b.len()) })
+        Poll::Ready(if self.0.len() > self.1 { Err(std::io::ErrorKind::FileTooLarge.into()) } else { Ok(b.len()) })
     }
     fn poll_flush(self: Pin<&mut Self>, _: &mut TaskContext<'_>) -> Poll<std::io::Result<()>> {
         Poll::Ready(Ok(()))

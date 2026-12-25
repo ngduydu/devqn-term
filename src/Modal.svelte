@@ -12,6 +12,11 @@
     box.showModal();
   });
   onMount(asOverlay);
+  // The keyboard goes back to where it was, for example to the file list
+  const before = document.activeElement;
+  onMount(() => () => {
+    if (before instanceof HTMLElement && before.isConnected) before.focus();
+  });
 </script>
 
 <dialog

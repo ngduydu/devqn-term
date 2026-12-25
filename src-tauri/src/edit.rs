@@ -54,7 +54,12 @@ pub async fn open(app: AppHandle, dir: PathBuf, tab: String, fs: Fs, path: Strin
                 continue;
             }
             let r = match crate::fs_of(&app.state(), &tab).await {
-                Ok(fs) => files::copy(&Fs::Local, &here, &fs, &path, 0, &Progress::silent()).await,
+                Ok(fs) => {
+                    crate::keeping(&app.state(), &tab, &fs, &path, async |fs| {
+                        files::copy(&Fs::Local, &here, fs, &path, 0, &Progress::silent()).await
+                    })
+                    .await
+                }
                 Err(e) => Err(anyhow::anyhow!(e)),
             };
             let error = r.err().map(|e| format!("{e:#}")).unwrap_or_default();

@@ -32,6 +32,9 @@ export const defaults: Settings = {
   filePanelWidth: 300,
   highlight: true,
   toolbarText: true,
+  history: true,
+  historyDays: 30,
+  historyMax: 2048,
   recent: []
 };
 
@@ -308,7 +311,12 @@ export function toast(text: string, bad = false) {
 // ---- Text helpers ----
 /** Text of a file, and how to turn an edited copy back into the same kind of file: line ends and byte order mark. */
 export function decode(b: ArrayBuffer) {
-  const raw = new TextDecoder('utf-8', { ignoreBOM: true }).decode(b);
+  let raw: string;
+  try {
+    raw = new TextDecoder('utf-8', { ignoreBOM: true, fatal: true }).decode(b);
+  } catch {
+    throw t('This is not a UTF-8 text file. Download it to open it.');
+  }
   const mark = raw.startsWith('\uFEFF') ? '\uFEFF' : '',
     crlf = raw.includes('\r\n');
   return {

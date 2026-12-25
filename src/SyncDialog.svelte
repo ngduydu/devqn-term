@@ -2,7 +2,8 @@
   import { onMount } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
   import Modal from './Modal.svelte';
-  import { size, ui, when } from './state.svelte';
+  import { removeFrom } from './history.svelte';
+  import { settings, size, ui, when } from './state.svelte';
   import { t } from './i18n.svelte';
   import type { Pane } from './pane.svelte';
   import { transfer } from './transfers.svelte';
@@ -57,7 +58,10 @@
           .slice(0, 10)
           .map(c => c.target)
           .concat(gone.length > 10 ? [t('and {0} more', gone.length - 10)] : [])
-          .join('\n') + (to.tab ? '\n\n' + t('This cannot be undone.') : ''),
+          .join('\n') +
+          (to.tab
+            ? '\n\n' + (settings.history ? t('You can bring them back from the history.') : t('This cannot be undone.'))
+            : ''),
         t('Delete'),
         true
       ))
@@ -73,10 +77,10 @@
     );
     if (gone.length)
       await to.run(t('Deleting...'), async () => {
-        await invoke('fs_delete', {
-          tab: to.tab,
-          picks: gone.map(c => ({ path: c.target, name: c.name, dir: c.dir }))
-        });
+        await removeFrom(
+          to.tab,
+          gone.map(c => ({ path: c.target, name: c.name, dir: c.dir }))
+        );
         await to.load(to.path);
       });
   }

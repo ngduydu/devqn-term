@@ -114,7 +114,7 @@ impl Node {
             other: Default::default(),
         }
     }
-    fn walk<'a>(&'a self, f: &mut impl FnMut(&'a Node)) {
+    pub fn walk<'a>(&'a self, f: &mut impl FnMut(&'a Node)) {
         f(self);
         for c in &self.children {
             c.walk(f)

@@ -5,6 +5,7 @@
   import { LanguageDescription } from '@codemirror/language';
   import { languages } from '@codemirror/language-data';
   import { MergeView } from '@codemirror/merge';
+  import { EditorState } from '@codemirror/state';
   import { EditorView } from '@codemirror/view';
   import { oneDark } from '@codemirror/theme-one-dark';
   import Modal from './Modal.svelte';
@@ -15,6 +16,8 @@
     tab: string;
     path: string;
     label: string;
+    /** Another source than the file itself. Such a side cannot be saved. */
+    load?: () => Promise<ArrayBuffer>;
   }
   let { a, b, onclose, onsaved }: { a: Side; b: Side; onclose: () => void; onsaved: () => void } = $props();
   let el: HTMLDivElement, view: MergeView | undefined;
@@ -23,7 +26,8 @@
     dirtyB = $state(false);
   let files: ReturnType<typeof decode>[] = [];
 
-  const read = async (s: Side) => decode(await invoke<ArrayBuffer>('fs_read', { tab: s.tab, path: s.path }));
+  const read = async (s: Side) =>
+    decode(await (s.load?.() ?? invoke<ArrayBuffer>('fs_read', { tab: s.tab, path: s.path })));
   async function save(left: boolean) {
     if (!view) return;
     const s = left ? a : b;
@@ -66,7 +70,8 @@
           ?.load()
           .catch(() => null);
         if (gone) return;
-        const setup = (mark: () => void) => [
+        const setup = (s: Side, mark: () => void) => [
+          EditorState.readOnly.of(!!s.load),
           basicSetup,
           ...(syntax ? [syntax] : []),
           ...(document.documentElement.dataset.theme === 'light' ? [] : [oneDark]),
@@ -76,9 +81,9 @@
         ];
         view = new MergeView({
           parent: el,
-          a: { doc: files[0].text, extensions: setup(() => (dirtyA = true)) },
-          b: { doc: files[1].text, extensions: setup(() => (dirtyB = true)) },
-          revertControls: 'a-to-b',
+          a: { doc: files[0].text, extensions: setup(a, () => (dirtyA = true)) },
+          b: { doc: files[1].text, extensions: setup(b, () => (dirtyB = true)) },
+          revertControls: a.load ? undefined : 'a-to-b',
           collapseUnchanged: { margin: 4, minSize: 8 }
         });
         note = view.chunks.length ? t('Differences: {0}', view.chunks.length) : t('Both files are the same.');
@@ -100,8 +105,8 @@
   <div class="ed" bind:this={el}></div>
   <footer>
     <span>{note}</span>
-    <button onclick={() => save(true)} disabled={!dirtyA}>{t('Save the left file')}</button>
-    <button onclick={() => save(false)} disabled={!dirtyB}>{t('Save the right file')}</button>
+    {#if !a.load}<button onclick={() => save(true)} disabled={!dirtyA}>{t('Save the left file')}</button>{/if}
+    {#if !b.load}<button onclick={() => save(false)} disabled={!dirtyB}>{t('Save the right file')}</button>{/if}
     <button onclick={close}>{t('Close')}</button>
   </footer>
 </Modal>

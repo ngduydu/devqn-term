@@ -478,6 +478,9 @@ impl Ftp {
         Ok(())
     }
     /// Another connection to the same server, for a transfer next to this one.
+    pub fn encrypted(&self) -> bool {
+        self.login.tls || self.login.port == 990
+    }
     pub async fn another(&self) -> Result<Self> {
         let mut f = Self {
             login: self.login.clone(),

@@ -154,6 +154,19 @@ pub fn set(id: &str, secret: &str) -> Result<(), String> {
         None => store(id, secret),
     }
 }
+/// The key for the contents in the history. It is made once. None without a keychain.
+pub fn history_key() -> Option<Key> {
+    let e = entry("history-key").ok()?;
+    match e.get_password() {
+        Ok(k) => B64.decode(k).ok()?.try_into().ok(),
+        // Only if there is none: a new key would make the old contents unreadable
+        Err(keyring::Error::NoEntry) => {
+            let k: Key = rand::random();
+            e.set_password(&B64.encode(k)).ok().map(|_| k)
+        }
+        Err(_) => None,
+    }
+}
 pub fn delete(id: &str) -> Result<(), String> {
     match entry(id)?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),

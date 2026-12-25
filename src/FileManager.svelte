@@ -8,6 +8,7 @@
   import { invoke } from '@tauri-apps/api/core';
   import { listen } from '@tauri-apps/api/event';
   import { app, byId, drag, reconnect, save, saveSettings, settings, toast, ui } from './state.svelte';
+  import { showHistory } from './history.svelte';
   import { t } from './i18n.svelte';
   import { Pane } from './pane.svelte';
   import type { Bookmark, Entry, Tab } from './types';
@@ -118,6 +119,14 @@
     else if (ok && together) other.say(t('There is no folder "{0}" here.', name), true);
   }
 
+  /** Plain FTP: the password and the files can be read on the way. */
+  let plain = $state(false);
+  $effect(() => {
+    if (tab.state === 'on' && tab.node.Kind === 'Ftp')
+      invoke<boolean>('files_encrypted', { tab: tab.id })
+        .then(ok => (plain = !ok))
+        .catch(() => {});
+  });
   // First connection and every reconnection
   $effect(() => {
     if (tab.state === 'on')
@@ -217,6 +226,15 @@
       {t('Compare files')}
     </button>
     <button
+      class="flat"
+      disabled={tab.state !== 'on'}
+      title={t('Bring back what was replaced or deleted on this server (Ctrl+Z)')}
+      onclick={() => showHistory(tab.id)}
+    >
+      <Icon name="undo" />
+      {t('Undo')}
+    </button>
+    <button
       class={['flat', { on: settings.showHidden }]}
       aria-pressed={settings.showHidden}
       onclick={() => {
@@ -299,6 +317,15 @@
     <section>
       <header>
         <Icon name="ssh" size={14} /> <strong>{tab.node.Name}</strong>
+        {#if plain}<span
+            class="plain"
+            title={t(
+              'Anyone on the way can read the password and the files. Turn on TLS in the session, or use SFTP if the server has it.'
+            )}
+          >
+            <Icon name="warn" size={13} />
+            {t('Not encrypted')}
+          </span>{/if}
         {#if tab.state === 'off' && onback}<button class="main small" onclick={() => reconnect(tab)}>
             <Icon name="refresh" size={13} />
             {t('Reconnect')}
@@ -406,6 +433,14 @@
     font-weight: 600;
     overflow: hidden;
     text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .plain {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    color: #d9a441;
+    font-size: 12px;
     white-space: nowrap;
   }
   select {

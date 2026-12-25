@@ -166,6 +166,11 @@ export interface Settings {
   filePanelWidth: number;
   highlight: boolean;
   toolbarText: boolean;
+  /** Keep what is replaced or deleted on servers, so it can be undone. */
+  history: boolean;
+  historyDays: number;
+  /** Megabytes. */
+  historyMax: number;
   /** Ids of the sessions used last, newest first. */
   recent: string[];
 }

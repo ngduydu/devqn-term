@@ -5,6 +5,7 @@
   import FilePane from './FilePane.svelte';
   import Icon from './Icon.svelte';
   import { saveSettings, settings, size } from './state.svelte';
+  import { showHistory } from './history.svelte';
   import { t } from './i18n.svelte';
   import { Pane } from './pane.svelte';
   import { act, queue, remaining, transfer, transfers, unfinished } from './transfers.svelte';
@@ -69,6 +70,13 @@
     </button>
     <button class="flat" title={t('Upload files')} onclick={upload}><Icon name="upload" /></button>
     <button class="flat" title={t('Download')} onclick={download}><Icon name="download" /></button>
+    <button
+      class="flat"
+      title={t('Bring back what was replaced or deleted on this server (Ctrl+Z)')}
+      onclick={() => showHistory(tab.id)}
+    >
+      <Icon name="undo" />
+    </button>
     <button
       class={['flat', { on: settings.followFolder }]}
       aria-pressed={settings.followFolder}

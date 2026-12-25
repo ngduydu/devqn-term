@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { app, fold, saveSettings, settings, ui } from './state.svelte';
 import { t } from './i18n.svelte';
+import { removeFrom } from './history.svelte';
 import { transfer } from './transfers.svelte';
 import type { Entry, Listing } from './types';
 
@@ -200,12 +201,14 @@ export class Pane {
     const ok = this.tab
       ? await ui.confirm(
           t('Delete {0} items on the server?', picks.length),
-          names.join('\n') + '\n\n' + t('This cannot be undone.'),
+          names.join('\n') +
+            '\n\n' +
+            (settings.history ? t('You can bring them back from the history.') : t('This cannot be undone.')),
           t('Delete'),
           true
         )
       : await ui.confirm(t('Move {0} items to the recycle bin?', picks.length), names.join('\n'), t('Delete'), true);
-    if (ok) await this.change(t('Deleting...'), () => invoke('fs_delete', { tab: this.tab, picks }));
+    if (ok) await this.change(t('Deleting...'), () => removeFrom(this.tab, picks));
   }
   chmod(mode: number, files: boolean, dirs: boolean) {
     const picks = this.sel.map(({ path, name, dir }) => ({ path, name, dir }));

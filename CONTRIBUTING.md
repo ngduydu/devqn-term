@@ -14,6 +14,7 @@ The backend is Rust (`src-tauri/src`), the interface is Svelte 5 and TypeScript 
 | `ssh.rs`, `tunnel.rs`, `x11.rs` | SSH connections, tunnels, X11 |
 | `files.rs`, `ftp.rs` | One set of file operations for this computer, SFTP and FTP |
 | `transfer.rs`, `edit.rs` | Transfer queue, folder comparison, editing in other programs |
+| `history.rs` | Undo for servers: keeps what is replaced or deleted |
 | `rdp.rs`, `picture.rs` | RDP with IronRDP, sent to the page as whole frames |
 | `keyboard.rs` | Sends all keys to the RDP server with a keyboard hook (Windows) |
 | `watch.rs` | Uploads what changes in a folder |

@@ -40,6 +40,7 @@
     chain: 'M9 12h6M10 8H7a4 4 0 000 8h3M14 8h3a4 4 0 010 8h-3',
     pc: 'M4 5h16v11H4zM2 20h20',
     down: 'M6 9l6 6 6-6',
+    undo: 'M9 6L4 11l5 5M4 11h10a5 5 0 010 10h-3',
     warn: 'M12 4l9 16H3zM12 10v4M12 17h.01',
     check: 'M5 12l5 5 9-10',
     dots: 'M5 12h.01M12 12h.01M19 12h.01',
