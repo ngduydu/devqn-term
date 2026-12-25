@@ -35,6 +35,7 @@
     openTab,
     ownerOf,
     reconnect,
+    served,
     save,
     saveSettings,
     settings,
@@ -44,6 +45,7 @@
     toasts,
     type,
     ui,
+    unlock,
     walk
   } from './app.svelte';
   import { detect, setLanguage, t } from './i18n.svelte';
@@ -325,6 +327,8 @@
         fatal = String(e);
         return;
       } // stop here, so the existing file is never overwritten
+      if ((await invoke<{ locked: boolean }>('master_status')).locked)
+        await unlock().catch(e => ui.alert(t('Notice'), String(e)));
       if (settings.restoreTabs) {
         const list = settings.openTabs.map(byId).filter(n => n !== null);
         const ids = list.map(n => openTab(n, true, 'idle'));
@@ -347,6 +351,10 @@
         ? toast(t('{0} was not uploaded yet: {1}', x.name, x.error), true)
         : toast(t('{0} was saved to the server.', x.name))
     );
+    listen<string>('served', e => {
+      served.unshift(`${new Date().toLocaleTimeString()}  ${e.payload}`);
+      served.length = Math.min(served.length, 200);
+    });
     listen<string>('notice', e => ui.alert(t('Notice'), e.payload));
     getCurrentWindow().onCloseRequested(async e => {
       const n = app.tabs.filter(x => x.state === 'on' && x.node.Kind !== 'Shell').length;

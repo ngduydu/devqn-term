@@ -1,11 +1,13 @@
-//! Hosts a built-in Windows ActiveX control through the AtlAxWin window class of atl.dll.
-//! Everything here must be called from the UI thread.
-use std::{cell::RefCell, ffi::c_void, mem::ManuallyDrop};
+//! A small ActiveX container for a control built into Windows. Everything here must be called from the UI thread.
+//!
+//! The site deliberately offers no `IOleInPlaceSiteWindowless` or `IOleInPlaceSiteEx`. The container of atl.dll does,
+//! and a control that runs without its own window inside the tab can draw somewhere else and leave the tab black.
+use std::{ffi::c_void, mem::ManuallyDrop, sync::Once};
 use windows::{
     Win32::{
         Foundation::*,
         Graphics::Gdi::*,
-        System::{Com::*, LibraryLoader::*, Ole::DISPID_PROPERTYPUT, Variant::*},
+        System::{Com::*, LibraryLoader::*, Ole::*, Threading::GetCurrentThreadId, Variant::*},
         UI::{Input::KeyboardAndMouse::SetFocus, WindowsAndMessaging::*},
     },
     core::*,
@@ -13,6 +15,9 @@ use windows::{
 
 pub struct Control {
     host: HWND,
+    /// The control's own window, a child of `host`.
+    inner: HWND,
+    object: IOleObject,
     disp: IDispatch,
     events: Option<(IConnectionPoint, u32)>,
 }
@@ -182,27 +187,289 @@ impl Sink {
     }
 }
 
-type AxInit = unsafe extern "system" fn() -> BOOL;
-type AxGet = unsafe extern "system" fn(HWND, *mut *mut c_void) -> HRESULT;
-thread_local! { static ATL: RefCell<Option<AxGet>> = const { RefCell::new(None) }; }
+/// The frame window as the control sees it. It has no menus, toolbars or status bar to share.
+#[implement(IOleInPlaceFrame)]
+struct Frame(HWND);
+impl IOleWindow_Impl for Frame_Impl {
+    fn GetWindow(&self) -> Result<HWND> {
+        Ok(self.0)
+    }
+    fn ContextSensitiveHelp(&self, _: BOOL) -> Result<()> {
+        Ok(())
+    }
+}
+impl IOleInPlaceUIWindow_Impl for Frame_Impl {
+    fn GetBorder(&self) -> Result<RECT> {
+        Err(INPLACE_E_NOTOOLSPACE.into())
+    }
+    fn RequestBorderSpace(&self, _: *const RECT) -> Result<()> {
+        Err(INPLACE_E_NOTOOLSPACE.into())
+    }
+    fn SetBorderSpace(&self, _: *const RECT) -> Result<()> {
+        Ok(())
+    }
+    fn SetActiveObject(&self, _: Ref<IOleInPlaceActiveObject>, _: &PCWSTR) -> Result<()> {
+        Ok(())
+    }
+}
+impl IOleInPlaceFrame_Impl for Frame_Impl {
+    fn InsertMenus(&self, _: HMENU, _: *mut OLEMENUGROUPWIDTHS) -> Result<()> {
+        Ok(())
+    }
+    fn SetMenu(&self, _: HMENU, _: isize, _: HWND) -> Result<()> {
+        Ok(())
+    }
+    fn RemoveMenus(&self, _: HMENU) -> Result<()> {
+        Ok(())
+    }
+    fn SetStatusText(&self, _: &PCWSTR) -> Result<()> {
+        Ok(())
+    }
+    fn EnableModeless(&self, _: BOOL) -> Result<()> {
+        Ok(())
+    }
+    fn TranslateAccelerator(&self, _: *const MSG, _: u16) -> Result<()> {
+        Err(S_FALSE.into())
+    }
+}
 
-fn atl() -> Result<AxGet> {
-    if let Some(f) = ATL.with_borrow(|a| *a) {
-        return Ok(f);
+/// The place inside `host` that the control is given.
+#[implement(IOleClientSite, IOleInPlaceSite, IOleControlSite, IDispatch)]
+struct Site {
+    host: HWND,
+    frame: IOleInPlaceFrame,
+}
+impl IOleClientSite_Impl for Site_Impl {
+    fn SaveObject(&self) -> Result<()> {
+        Err(E_NOTIMPL.into())
     }
-    unsafe {
-        let m = LoadLibraryExW(w!("atl.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)?;
-        let (Some(i), Some(g)) = (GetProcAddress(m, s!("AtlAxWinInit")), GetProcAddress(m, s!("AtlAxGetControl")))
-        else {
-            return Err(Error::from_thread());
-        };
-        if !std::mem::transmute::<_, AxInit>(i)().as_bool() {
-            return Err(Error::from_thread());
+    fn GetMoniker(&self, _: &OLEGETMONIKER, _: &OLEWHICHMK) -> Result<IMoniker> {
+        Err(E_NOTIMPL.into())
+    }
+    fn GetContainer(&self) -> Result<IOleContainer> {
+        Err(E_NOINTERFACE.into())
+    }
+    fn ShowObject(&self) -> Result<()> {
+        Ok(())
+    }
+    fn OnShowWindow(&self, _: BOOL) -> Result<()> {
+        Ok(())
+    }
+    fn RequestNewObjectLayout(&self) -> Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+}
+impl IOleWindow_Impl for Site_Impl {
+    fn GetWindow(&self) -> Result<HWND> {
+        Ok(self.host)
+    }
+    fn ContextSensitiveHelp(&self, _: BOOL) -> Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+}
+impl IOleInPlaceSite_Impl for Site_Impl {
+    fn CanInPlaceActivate(&self) -> Result<()> {
+        Ok(())
+    }
+    fn OnInPlaceActivate(&self) -> Result<()> {
+        Ok(())
+    }
+    fn OnUIActivate(&self) -> Result<()> {
+        Ok(())
+    }
+    fn GetWindowContext(
+        &self,
+        frame: OutRef<IOleInPlaceFrame>,
+        doc: OutRef<IOleInPlaceUIWindow>,
+        pos: *mut RECT,
+        clip: *mut RECT,
+        info: *mut OLEINPLACEFRAMEINFO,
+    ) -> Result<()> {
+        frame.write(Some(self.frame.clone()))?;
+        doc.write(None)?;
+        let r = client(self.host);
+        unsafe {
+            if !pos.is_null() {
+                *pos = r
+            }
+            if !clip.is_null() {
+                *clip = r
+            }
+            if let Some(i) = info.as_mut() {
+                i.fMDIApp = false.into();
+                i.hwndFrame = GetAncestor(self.host, GA_ROOT);
+                i.haccel = HACCEL::default();
+                i.cAccelEntries = 0;
+            }
         }
-        let g: AxGet = std::mem::transmute(g);
-        ATL.with_borrow_mut(|a| *a = Some(g));
-        Ok(g)
+        Ok(())
     }
+    fn Scroll(&self, _: &SIZE) -> Result<()> {
+        Err(S_FALSE.into())
+    }
+    fn OnUIDeactivate(&self, _: BOOL) -> Result<()> {
+        Ok(())
+    }
+    fn OnInPlaceDeactivate(&self) -> Result<()> {
+        Ok(())
+    }
+    fn DiscardUndoState(&self) -> Result<()> {
+        Ok(())
+    }
+    fn DeactivateAndUndo(&self) -> Result<()> {
+        Ok(())
+    }
+    // The size always comes from the host window, never from the control
+    fn OnPosRectChange(&self, _: *const RECT) -> Result<()> {
+        Ok(())
+    }
+}
+impl IOleControlSite_Impl for Site_Impl {
+    fn OnControlInfoChanged(&self) -> Result<()> {
+        Ok(())
+    }
+    fn LockInPlaceActive(&self, _: BOOL) -> Result<()> {
+        Ok(())
+    }
+    fn GetExtendedControl(&self) -> Result<IDispatch> {
+        Err(E_NOTIMPL.into())
+    }
+    fn TransformCoords(&self, _: *mut POINTL, _: *mut POINTF, _: &XFORMCOORDS) -> Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+    fn TranslateAccelerator(&self, _: *const MSG, _: KEYMODIFIERS) -> Result<()> {
+        Err(S_FALSE.into())
+    }
+    fn OnFocus(&self, _: BOOL) -> Result<()> {
+        Ok(())
+    }
+    fn ShowPropertyFrame(&self) -> Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+}
+/// Ambient properties: only "this is a running program, not a form designer".
+impl IDispatch_Impl for Site_Impl {
+    fn GetTypeInfoCount(&self) -> Result<u32> {
+        Ok(0)
+    }
+    fn GetTypeInfo(&self, _: u32, _: u32) -> Result<ITypeInfo> {
+        Err(E_NOTIMPL.into())
+    }
+    fn GetIDsOfNames(&self, _: *const GUID, _: *const PCWSTR, _: u32, _: u32, _: *mut i32) -> Result<()> {
+        Err(DISP_E_UNKNOWNNAME.into())
+    }
+    fn Invoke(
+        &self,
+        id: i32,
+        _: *const GUID,
+        _: u32,
+        _: DISPATCH_FLAGS,
+        _: *const DISPPARAMS,
+        out: *mut VARIANT,
+        _: *mut EXCEPINFO,
+        _: *mut u32,
+    ) -> Result<()> {
+        let v = match id {
+            -709 => true,         // user mode
+            -710 | -711 => false, // UI dead, show grab handles
+            _ => return Err(DISP_E_MEMBERNOTFOUND.into()),
+        };
+        if out.is_null() {
+            return Err(E_POINTER.into());
+        }
+        unsafe { out.write(VARIANT::from(v)) };
+        Ok(())
+    }
+}
+
+fn client(h: HWND) -> RECT {
+    let mut r = RECT::default();
+    let _ = unsafe { GetClientRect(h, &mut r) };
+    r
+}
+fn class_name(h: HWND) -> String {
+    let mut b = [0u16; 80];
+    let n = unsafe { GetClassNameW(h, &mut b) };
+    String::from_utf16_lossy(&b[..n.max(0) as usize])
+}
+
+const CLASS: PCWSTR = w!("DevQNControlHost");
+unsafe extern "system" fn host_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    unsafe {
+        match msg {
+            WM_SETFOCUS => {
+                if let Ok(c) = GetWindow(h, GW_CHILD) {
+                    let _ = SetFocus(Some(c));
+                }
+                LRESULT(0)
+            }
+            _ => DefWindowProcW(h, msg, w, l),
+        }
+    }
+}
+fn host_window(parent: HWND, x: i32, y: i32, w: i32, h: i32) -> Result<HWND> {
+    static ONCE: Once = Once::new();
+    unsafe {
+        let module = GetModuleHandleW(None)?.into();
+        ONCE.call_once(|| {
+            RegisterClassW(&WNDCLASSW {
+                lpfnWndProc: Some(host_proc),
+                hInstance: module,
+                lpszClassName: CLASS,
+                hbrBackground: HBRUSH(GetStockObject(BLACK_BRUSH).0),
+                ..Default::default()
+            });
+        });
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            CLASS,
+            w!(""),
+            WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
+            x,
+            y,
+            w,
+            h,
+            Some(parent),
+            None,
+            Some(module),
+            None,
+        )
+    }
+}
+
+/// Whether this thread shows a large window besides `root`. Message boxes do not count.
+fn stray(root: HWND) -> bool {
+    unsafe extern "system" fn look(h: HWND, p: LPARAM) -> BOOL {
+        let mut r = RECT::default();
+        unsafe {
+            let (root, found) = &mut *(p.0 as *mut (HWND, bool));
+            if h != *root
+                && IsWindowVisible(h).as_bool()
+                && GetWindowRect(h, &mut r).is_ok()
+                && r.right - r.left > 300
+                && r.bottom - r.top > 200
+                && class_name(h) != "#32770"
+            {
+                *found = true
+            }
+        }
+        true.into()
+    }
+    let mut state = (root, false);
+    let _ = unsafe { EnumThreadWindows(GetCurrentThreadId(), Some(look), LPARAM(&raw mut state as isize)) };
+    state.1
+}
+
+/// What the user can really see of the control.
+#[derive(Debug, PartialEq)]
+pub enum View {
+    Picture,
+    /// Every sampled pixel is black.
+    Black,
+    /// The control opened a window of its own outside the tab.
+    Outside,
+    /// Hidden, minimized or covered, so nothing can be said.
+    Unknown,
 }
 
 /// Whether this CLSID is registered on the computer.
@@ -220,38 +487,34 @@ pub fn registered(clsid: &GUID) -> bool {
 }
 
 impl Control {
-    pub fn new(parent: HWND, clsid: &GUID, w: i32, h: i32) -> Result<Self> {
-        let get = atl()?;
-        unsafe {
-            let name = HSTRING::from(format!("{{{clsid:?}}}"));
-            let host = CreateWindowExW(
-                WINDOW_EX_STYLE(0),
-                w!("AtlAxWin"),
-                &name,
-                WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
-                0,
-                0,
-                w,
-                h,
-                Some(parent),
-                None,
-                Some(GetModuleHandleW(None)?.into()),
-                None,
-            )?;
-            let mut raw = std::ptr::null_mut();
-            let r = get(host, &mut raw);
-            if r.is_err() || raw.is_null() {
-                let _ = DestroyWindow(host);
-                return Err(Error::new(if r.is_err() { r } else { E_FAIL }, "could not create the control"));
+    /// Creates the control inside `parent`. Fails if the control does not end up with a window of its own in there.
+    pub fn new(parent: HWND, clsid: &GUID, x: i32, y: i32, w: i32, h: i32) -> Result<Self> {
+        let host = host_window(parent, x, y, w, h)?;
+        let start = || unsafe {
+            let object: IOleObject = CoCreateInstance(clsid, None, CLSCTX_INPROC_SERVER)?;
+            let frame = Frame(GetAncestor(parent, GA_ROOT)).into();
+            let site: IOleClientSite = Site { host, frame }.into();
+            object.SetClientSite(&site)?;
+            if let Ok(p) = object.cast::<IPersistStreamInit>() {
+                let _ = p.InitNew();
             }
-            match IUnknown::from_raw(raw).cast::<IDispatch>() {
-                Ok(disp) => Ok(Self { host, disp, events: None }),
-                Err(e) => {
-                    let _ = DestroyWindow(host);
-                    Err(e)
+            let r = client(host);
+            let show = object.DoVerb(OLEIVERB_INPLACEACTIVATE.0, std::ptr::null(), &site, 0, host, &r);
+            let inner = show.and_then(|_| object.cast::<IOleInPlaceObject>()?.GetWindow());
+            match inner {
+                Ok(i) if IsChild(host, i).as_bool() => {
+                    Ok(Self { host, inner: i, disp: object.cast()?, object, events: None })
+                }
+                r => {
+                    let _ = object.Close(OLECLOSE_NOSAVE);
+                    let _ = object.SetClientSite(None);
+                    Err(r.err().unwrap_or_else(|| Error::new(E_FAIL, "the control has no window inside the tab")))
                 }
             }
-        }
+        };
+        start().inspect_err(|_| unsafe {
+            let _ = DestroyWindow(host);
+        })
     }
     pub fn listen(&mut self, iid: GUID, run: impl Fn(i32, &[VARIANT]) + 'static) -> Result<()> {
         unsafe {
@@ -271,13 +534,91 @@ impl Control {
                 return;
             }
             let _ = SetWindowPos(self.host, Some(HWND_TOP), x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-            let _ = InvalidateRect(Some(self.host), None, false);
+            let r = client(self.host);
+            if let Ok(o) = self.object.cast::<IOleInPlaceObject>() {
+                let _ = o.SetObjectRects(&r, &r);
+            }
+            // Some versions ignore SetObjectRects when only the size of the container changed
+            let own = client(self.inner);
+            if (own.right, own.bottom) != (r.right, r.bottom) {
+                let _ = SetWindowPos(self.inner, None, 0, 0, r.right, r.bottom, SWP_NOACTIVATE | SWP_NOZORDER);
+            }
+            let _ = RedrawWindow(Some(self.host), None, None, RDW_INVALIDATE | RDW_ALLCHILDREN);
         }
     }
     pub fn focus(&self) {
         unsafe {
-            let _ = SetFocus(Some(self.host));
+            let _ = SetFocus(Some(self.inner));
         }
+    }
+
+    /// Reads the control's area back from the real screen, which is what the user sees.
+    pub fn view(&self) -> View {
+        unsafe {
+            let mut r = RECT::default();
+            let root = GetAncestor(self.host, GA_ROOT);
+            if stray(root) {
+                return View::Outside;
+            }
+            if !IsWindowVisible(self.host).as_bool()
+                || IsIconic(root).as_bool()
+                || GetForegroundWindow() != root
+                || GetWindowRect(self.host, &mut r).is_err()
+            {
+                return View::Unknown;
+            }
+            let at = |x, y| POINT { x: r.left + (r.right - r.left) * x / 32, y: r.top + (r.bottom - r.top) * y / 32 };
+            if GetAncestor(WindowFromPoint(at(16, 16)), GA_ROOT) != root {
+                return View::Unknown;
+            }
+            // Another child of the main window, such as the web view, may have come to the front
+            if !IsChild(self.host, WindowFromPoint(at(16, 16))).as_bool() {
+                let _ = SetWindowPos(self.host, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
+                return View::Unknown;
+            }
+            let dc = GetDC(None);
+            let mut seen = View::Unknown;
+            'all: for y in 1..32 {
+                for x in 1..32 {
+                    let p = at(x, y);
+                    match GetPixel(dc, p.x, p.y).0 {
+                        0 => seen = View::Black,
+                        u32::MAX => {} // outside the screen
+                        _ => {
+                            seen = View::Picture;
+                            break 'all;
+                        }
+                    }
+                }
+            }
+            ReleaseDC(None, dc);
+            seen
+        }
+    }
+
+    /// The windows around the control, for the log. Window titles are left out because they may name servers.
+    pub fn windows(&self) -> String {
+        unsafe extern "system" fn add(h: HWND, out: LPARAM) -> BOOL {
+            let mut r = RECT::default();
+            unsafe {
+                let _ = GetWindowRect(h, &mut r);
+                (*(out.0 as *mut Vec<String>)).push(format!(
+                    "{} {}x{}{}",
+                    class_name(h),
+                    r.right - r.left,
+                    r.bottom - r.top,
+                    if IsWindowVisible(h).as_bool() { "" } else { " hidden" }
+                ));
+            }
+            true.into()
+        }
+        let (mut inside, mut thread) = (Vec::<String>::new(), Vec::<String>::new());
+        unsafe {
+            let _ = EnumChildWindows(Some(self.host), Some(add), LPARAM(&raw mut inside as isize));
+            let _ = EnumThreadWindows(GetCurrentThreadId(), Some(add), LPARAM(&raw mut thread as isize));
+        }
+        thread.retain(|t| !t.ends_with(" hidden"));
+        format!("inside [{}], top level [{}]", inside.join(", "), thread.join(", "))
     }
 }
 impl Drop for Control {
@@ -286,6 +627,11 @@ impl Drop for Control {
             if let Some((p, id)) = self.events.take() {
                 let _ = p.Unadvise(id);
             }
+            if let Ok(o) = self.object.cast::<IOleInPlaceObject>() {
+                let _ = o.InPlaceDeactivate();
+            }
+            let _ = self.object.Close(OLECLOSE_NOSAVE);
+            let _ = self.object.SetClientSite(None);
             let _ = DestroyWindow(self.host);
         }
     }

@@ -13,7 +13,8 @@ Miễn phí, mã nguồn mở (MIT), không giới hạn số phiên. Dùng cho 
 - Quản lý file hai khung như FileZilla cho SFTP, FTP, FTPS và cả phiên SSH: kéo thả, hàng đợi có tốc độ và tạm dừng, đứt mạng thì truyền tiếp, đồng bộ thư mục, so sánh file, chép thẳng từ server này sang server kia
 - Gõ vào mọi tab SSH cùng lúc, hoặc chạy một lệnh trên nhiều server rồi xem kết quả từng máy
 - Lệnh mẫu có ô hỏi giá trị `{{tên}}`, ghi lại thao tác gõ
-- RDP trên Windows dùng chính bộ Remote Desktop có sẵn của Windows; macOS và Linux dùng IronRDP
+- RDP trên Windows dùng chính bộ Remote Desktop có sẵn của Windows; macOS và Linux dùng IronRDP. Nếu bộ của Windows không ra hình, app tự đổi sang IronRDP
+- Bật server HTTP, FTP, TFTP để chia sẻ một thư mục trên máy, không giới hạn thời gian
 - VNC, FTP/FTPS, Telnet, serial, PowerShell, CMD, WSL
 - Quét port, tra DNS, ping, traceroute, bật máy từ xa, tạo SSH key và cài lên server
 - Chia 2 hoặc 4 khung, giao diện sáng/tối, tiếng Việt và tiếng Anh
@@ -26,6 +27,6 @@ App chỉ đọc tên, thư mục, host, port, user và đường dẫn key. **K
 
 ## Bảo mật
 
-Mật khẩu nằm trong kho mật khẩu của hệ điều hành, chỉ lưu khi bạn chọn. App không gửi dữ liệu đi đâu ngoài các server bạn mở.
+Mật khẩu nằm trong kho mật khẩu của hệ điều hành, chỉ lưu khi bạn chọn. Có thể đặt thêm mật khẩu chủ để mã hóa. App không gửi dữ liệu đi đâu ngoài các server bạn mở.
 
 Cách build và đóng góp: xem [README.md](README.md) và [CONTRIBUTING.md](CONTRIBUTING.md) (tiếng Anh).

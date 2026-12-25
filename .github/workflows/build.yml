@@ -23,3 +23,16 @@ jobs:
       - run: npx tauri build
       - uses: actions/upload-artifact@v4
         with: { name: "devqn-term-${{ matrix.os }}", path: src-tauri/target/release/bundle }
+  # A version tag makes a draft release with the installers. Publish it by hand after a last look.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: out }
+      - run: |
+          find out -type f \( -name '*-setup.exe' -o -name '*.msi' -o -name '*.dmg' -o -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' \) -print0 |
+            xargs -0 gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --generate-notes
+        env: { GH_TOKEN: "${{ github.token }}" }

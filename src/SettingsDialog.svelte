@@ -2,7 +2,7 @@
   import { invoke } from '@tauri-apps/api/core';
   import { save as saveFile } from '@tauri-apps/plugin-dialog';
   import Modal from './Modal.svelte';
-  import { app, saveSettings, settings, ui } from './app.svelte';
+  import { app, isSession, saveSettings, settings, toast, ui, unlock, walk } from './app.svelte';
   import { languages, setLanguage, t } from './i18n.svelte';
   import { themes } from './themes';
   import { setup } from './transfers.svelte';
@@ -15,6 +15,36 @@
     saveSettings();
   });
 
+  let master = $state({ enabled: false, locked: false });
+  const refresh = async () => (master = await invoke('master_status'));
+  refresh();
+  const open = () =>
+    unlock()
+      .catch(e => ui.alert(t('Notice'), String(e)))
+      .then(refresh);
+  async function setMaster(remove = false) {
+    let password = '';
+    if (!remove) {
+      const ask = (title: string, text = '') => ui.push({ title, text, kind: 'password' });
+      const a = await ask(
+        t('New master password'),
+        t('If you forget it, the saved passwords are lost and have to be typed again.')
+      );
+      if (!a) return;
+      if (a.text.length < 8) return void ui.alert(t('Too short'), t('Use at least 8 characters.'));
+      const b = await ask(t('Type it once more'));
+      if (!b) return;
+      if (a.text !== b.text) return void ui.alert(t('Not saved'), t('The two passwords are different.'));
+      password = a.text;
+    }
+    try {
+      await invoke('master_set', { password, ids: [...walk(app.sessions)].filter(isSession).map(n => n.Id) });
+      toast(remove ? t('The master password was removed.') : t('The master password is set.'));
+    } catch (e) {
+      ui.alert(t('Not saved'), String(e));
+    }
+    refresh();
+  }
   async function exportAll() {
     const path = await saveFile({
       defaultPath: 'devqn-term-sessions.json',
@@ -109,6 +139,18 @@
       <input type="checkbox" bind:checked={settings.keepTime} onchange={setup} />
       {t('Keep the modification time of files')}
     </label>
+    <h3>{t('Security')}</h3>
+    <p>{t('A master password encrypts the saved passwords and is asked when the app starts.')}</p>
+    <div class="row buttons">
+      {#if master.locked}<button class="main fit" onclick={open}>{t('Unlock')}</button>
+      {:else}<button class="fit" onclick={() => setMaster()}>
+          {master.enabled ? t('Change the master password') : t('Set a master password')}
+        </button>{/if}
+      {#if master.enabled && !master.locked}
+        <button class="fit" onclick={() => invoke('master_lock').then(refresh)}>{t('Lock now')}</button>
+        <button class="fit" onclick={() => setMaster(true)}>{t('Remove it')}</button>
+      {/if}
+    </div>
     <div class="row"><button class="fit" onclick={exportAll}>{t('Export sessions')}</button></div>
     <p>{t('Data folder: {0}', folder)}</p>
   </div>
@@ -116,6 +158,9 @@
 </Modal>
 
 <style>
+  .buttons {
+    flex-wrap: wrap;
+  }
   h3 {
     font-size: 14px;
     font-weight: 600;

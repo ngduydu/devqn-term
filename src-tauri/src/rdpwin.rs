@@ -1,14 +1,14 @@
 //! RDP through the control built into Windows (mstscax.dll), the same engine as mstsc.
 //! The control is a child window on top of the web view, so the interface reports its position and when to hide it.
 use crate::{
-    axhost::{Control, Dispatch, bstr, int, put_extended, registered, string},
-    rdp::Event,
+    axhost::{Control, Dispatch, View, bstr, int, put_extended, registered, string},
+    rdp::{Event, log},
     store::Opt,
 };
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 use tauri::{AppHandle, Manager};
 use windows::{
-    Win32::Foundation::HWND,
+    Win32::{Foundation::HWND, System::Variant::VARIANT},
     core::{GUID, Result},
 };
 
@@ -62,20 +62,13 @@ pub fn open(
     let parent =
         app.get_webview_window("main").and_then(|w| w.hwnd().ok()).ok_or(t!("The main window was not found."))?;
     let run = || -> Result<()> {
-        let mut c = Control::new(HWND(parent.0 as _), &id, r.width.max(200), r.height.max(200))?;
+        let mut c = Control::new(HWND(parent.0 as _), &id, r.x, r.y, r.width.max(200), r.height.max(200))?;
+        log(format!("native: created, version {}, {}x{} at {}%", version(&c), r.width, r.height, r.scale));
+        log(format!("native: {}", c.windows()));
         let t = tab.to_string();
-        c.listen(EVENTS, move |id, args| match id {
-            2 => events(Event::Connected),
-            3 => {
-                if let Some(c) = live(&t) {
-                    fit(&c, r)
-                }
-                events(Event::Connected)
-            }
-            4 => events(Event::Closed(reason(&t, args.first().map_or(0, int)))),
-            8 | 9 => events(Event::FullScreen), // Ctrl+Alt+Break
-            10 => events(Event::Closed(t!("Remote Desktop error: {0}", args.first().map_or(0, int)))),
-            _ => {}
+        c.listen(EVENTS, move |id, args| {
+            log(format!("native: event {id} {:?}", args.iter().map(int).collect::<Vec<_>>()));
+            react(id, args, &t, &events)
         })?;
         setup(&c, &o, r)?;
         c.place(r.x, r.y, r.width, r.height, true);
@@ -84,7 +77,27 @@ pub fn open(
         LIVE.with_borrow_mut(|m| m.insert(tab.into(), Rc::new(c)));
         Ok(())
     };
-    run().map_err(|e| t!("Could not start Remote Desktop: {0}", e))
+    run().map_err(|e| {
+        log(format!("native: could not start: {e}"));
+        t!("Could not start Remote Desktop: {0}", e)
+    })
+}
+
+/// Members of IMsTscAxEvents. The desktop is never resized in here: some servers answer with a black screen
+/// when the size changes during sign-in, so the interface asks for it a little later.
+fn react(id: i32, args: &[VARIANT], tab: &str, events: &impl Fn(Event)) {
+    let code = args.first().map_or(0, int);
+    match id {
+        2 => events(Event::Connected),
+        3 => events(Event::Ready),
+        4 => events(Event::Closed(reason(tab, code))),
+        8 | 9 => events(Event::FullScreen), // Ctrl+Alt+Break
+        10 => events(Event::Closed(t!("Remote Desktop error: {0}", code))),
+        _ => {}
+    }
+}
+fn version(c: &Control) -> String {
+    c.get("Version").map(|v| string(&v)).unwrap_or_default()
 }
 
 fn setup(c: &Control, o: &Options, r: Rect) -> Result<()> {
@@ -135,11 +148,21 @@ fn setup(c: &Control, o: &Options, r: Rect) -> Result<()> {
 
 fn fit(c: &Control, r: Rect) {
     let (w, h) = ((r.width.clamp(200, 8192) & !1) as u32, (r.height.clamp(200, 8192) & !1) as u32);
+    let mm = |px: u32| (px * 254 / 960 * 100 / r.scale.clamp(100, 500)).clamp(10, 10_000);
     // Old servers cannot change resolution; SmartSizing still scales the picture
-    let _ = c.call(
+    let done = c.call(
         "UpdateSessionDisplaySettings",
-        vec![w.into(), h.into(), w.into(), h.into(), 0u32.into(), r.scale.clamp(100, 500).into(), 100u32.into()],
+        vec![
+            w.into(),
+            h.into(),
+            mm(w).into(),
+            mm(h).into(),
+            0u32.into(),
+            r.scale.clamp(100, 500).into(),
+            100u32.into(),
+        ],
     );
+    log(format!("native: resize to {w}x{h}: {}", done.map_or_else(|e| e.to_string(), |_| "ok".into())));
 }
 
 fn reason(tab: &str, code: i32) -> String {
@@ -165,6 +188,18 @@ pub fn place(tab: &str, r: Rect, show: bool, resize: bool) {
         if show && resize {
             fit(&c, r)
         }
+    }
+}
+/// What the user sees in the tab: "picture", "black", "outside" or "unknown".
+pub fn check(tab: &str) -> &'static str {
+    let Some(c) = live(tab) else { return "unknown" };
+    let v = c.view();
+    log(format!("native: shows {v:?}, {}", c.windows()));
+    match v {
+        View::Picture => "picture",
+        View::Black => "black",
+        View::Outside => "outside",
+        View::Unknown => "unknown",
     }
 }
 pub fn focus(tab: &str) {

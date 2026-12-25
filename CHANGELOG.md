@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.2.0
+
+- Windows: new container for the RDP control, which must now have its own window inside the tab
+- Windows: if the RDP control still shows no picture, the app notices and goes on with the built-in engine. A button changes the engine by hand
+- Built-in RDP engine: sign-in no longer fails with "RSA public key modulus is shorter than 512 bits"
+- RDP: the resolution is no longer changed during sign-in; a small log without addresses or names helps with bug reports
+- SSH: the welcome text of the server is always shown. The file panel could swallow it
+- File servers for HTTP, FTP and TFTP that share a folder of this computer, without a time limit
+- Master password that encrypts the saved passwords
+
 ## 1.1.0
 
 - File manager with two panels for SFTP, FTP and SSH sessions, also between two servers

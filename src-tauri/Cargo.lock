@@ -1297,9 +1297,11 @@ dependencies = [
 
 [[package]]
 name = "devqn-term"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
+ "aes-gcm",
  "anyhow",
+ "argon2",
  "base64 0.22.1",
  "dirs 6.0.0",
  "ironrdp",
@@ -1331,6 +1333,7 @@ dependencies = [
  "trash",
  "uuid",
  "windows",
+ "windows-core",
  "windows-registry 0.101.0",
 ]
 
@@ -3008,8 +3011,6 @@ dependencies = [
 [[package]]
 name = "ironrdp-pdu"
 version = "0.12.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "87b21a7b266a4a3cdba7c825cab6ee15376fc4c87d58bd15b2005d97c32ac7c3"
 dependencies = [
  "bit_field",
  "bitflags 2.13.2",
@@ -4523,6 +4524,7 @@ version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "aab41826031698d6ffcd9cff78ef56ef998e39dc7e5067cdfebe373842d4723b"
 dependencies = [
+ "getrandom 0.4.4",
  "phc",
 ]
 
@@ -4570,6 +4572,7 @@ checksum = "44dc769b75f93afdddd8c7fa12d685292ddeff1e66f7f0f3a234cf1818afe892"
 dependencies = [
  "base64ct",
  "ctutils",
+ "getrandom 0.4.4",
 ]
 
 [[package]]

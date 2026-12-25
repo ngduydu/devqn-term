@@ -160,6 +160,21 @@ export const ui = {
   prompt: async (title: string, value = '') =>
     (await ui.push({ title, text: '', value, kind: 'text' }))?.text.trim() || null
 };
+/** What the built-in file servers did, newest first. */
+export const served = $state<string[]>([]);
+
+/** Asks for the master password until it is right. False if the person gives up. */
+export async function unlock(): Promise<boolean> {
+  for (let wrong = false; ; wrong = true) {
+    const r = await ui.push({
+      title: wrong ? t('Wrong master password, try again') : t('Enter the master password'),
+      text: t('It unlocks the saved passwords. Without it you can still connect and type them.'),
+      kind: 'password'
+    });
+    if (!r) return false;
+    if (await invoke<boolean>('master_unlock', { password: r.text })) return true;
+  }
+}
 /** Fills in a missing user name, or returns null if the person cancels. */
 export async function withUser(node: Node, tab: string, suggestion: string): Promise<Node | null> {
   const n = $state.snapshot(node) as Node;

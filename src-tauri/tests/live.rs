@@ -86,10 +86,8 @@ async fn ssh_shell_sftp_and_host_key() {
     tx.send(TermCmd::Resize(133, 41)).ok();
     tx.send(TermCmd::Data("sleep 0.3; stty size; echo tiếng-Việt; seq 1 600000 | md5sum; seq 1 600000; exit\n".into()))
         .ok();
-    tokio::time::timeout(Duration::from_secs(60), ssh::shell(&c.handle, None, "", 80, 24, rx, flow))
-        .await
-        .unwrap()
-        .unwrap();
+    let ch = ssh::open_shell(&c.handle, None, "", 80, 24).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(60), ssh::shell(ch, rx, flow)).await.unwrap().unwrap();
     let out = String::from_utf8(got.lock().unwrap().clone()).unwrap();
     assert!(out.contains("41 133") && out.contains("tiếng-Việt"));
     assert_eq!(out.lines().filter(|l| l.trim().parse::<u32>().is_ok()).count(), 600000);
@@ -155,7 +153,7 @@ fn rdp_draws_types_and_resizes() {
     let s2 = slot.clone();
     let n = Arc::new(AtomicUsize::new(0));
     let s = rdp::start(
-        rdp::Options { host, port, user, password, width: 1024, height: 768, scale: 100 },
+        rdp::Options { host, port, user, password, width: 1024, height: 768, scale: 100, admin: false },
         trust,
         asker(None, true, n.clone()),
         Arc::new(move |f: Vec<u8>| {
@@ -294,9 +292,37 @@ async fn shell_folder_and_startup_command() {
     let h = Arc::new(c.handle);
     let (_tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let h2 = h.clone();
-    tokio::spawn(async move { ssh::shell(&h2, None, "cd /usr/share", 80, 24, rx, Flow::new(Arc::new(|_| {}))).await });
+    tokio::spawn(async move {
+        let ch = ssh::open_shell(&h2, None, "cd /usr/share", 80, 24).await.unwrap();
+        ssh::shell(ch, rx, Flow::new(Arc::new(|_| {}))).await
+    });
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert_eq!(ssh::exec(&h, ssh::CWD).await.unwrap().trim(), "/usr/share");
+}
+
+/// OpenSSH gives its welcome text to the first channel only. DQT_MOTD is a part of that text.
+#[tokio::test(flavor = "multi_thread")]
+async fn ssh_shows_the_welcome_text() {
+    let (Some(t), Ok(motd)) = (parse("DQT_SSH"), std::env::var("DQT_MOTD")) else { return };
+    for files_first in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let mut to = key(&t);
+        to.key_path.clear();
+        let trust = Arc::new(TrustStore::new(d.path()));
+        let c = ssh::connect(&to, Some(t.1.clone()), false, trust, asker(None, true, Default::default()), None)
+            .await
+            .unwrap();
+        if files_first {
+            ssh::exec(&c.handle, "true").await.unwrap();
+        }
+        let ch = ssh::open_shell(&c.handle, None, "exit", 80, 24).await.unwrap();
+        let (_tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let got = Arc::new(Mutex::new(vec![]));
+        let g = got.clone();
+        let flow = Flow::new(Arc::new(move |b: Vec<u8>| g.lock().unwrap().extend(b)));
+        tokio::time::timeout(Duration::from_secs(10), ssh::shell(ch, rx, flow)).await.unwrap().unwrap();
+        assert_eq!(String::from_utf8_lossy(&got.lock().unwrap()).contains(&motd), !files_first);
+    }
 }
 
 /// Uploads a folder, copies it on the server, downloads it, and interrupts every step once.

@@ -11,6 +11,7 @@ pub mod net;
 pub mod rdp;
 #[cfg(windows)]
 pub mod rdpwin;
+pub mod serve;
 pub mod ssh;
 pub mod store;
 pub mod term;
@@ -74,10 +75,23 @@ struct Core {
     trust: Arc<TrustStore>,
     terminals: Mutex<HashMap<String, Terminal>>,
     screens: Mutex<HashMap<String, rdp::Session>>,
+    /// RDP passwords of open tabs, so that changing the engine does not ask again.
+    typed: Mutex<HashMap<String, String>>,
     /// Cancels tabs that are still connecting.
     opening: Mutex<HashMap<String, CancellationToken>>,
     jobs: Mutex<HashMap<String, CancellationToken>>,
     queue: Arc<Queue>,
+    /// The small file servers, by kind.
+    servers: Mutex<HashMap<String, Server>>,
+}
+#[derive(Clone, Serialize)]
+struct Server {
+    kind: String,
+    dir: PathBuf,
+    write: bool,
+    urls: Vec<String>,
+    #[serde(skip)]
+    stop: CancellationToken,
 }
 
 #[derive(Serialize)]
@@ -120,7 +134,7 @@ fn import_sessions(source: String, mut sessions: Vec<Node>) -> R<Merged> {
 
 #[tauri::command(async)]
 fn has_password(id: String) -> bool {
-    vault::get(&id).is_some()
+    vault::has(&id)
 }
 #[tauri::command(async)]
 fn set_password(id: String, password: String) -> R<()> {
@@ -129,6 +143,24 @@ fn set_password(id: String, password: String) -> R<()> {
 #[tauri::command(async)]
 fn delete_password(id: String) -> R<()> {
     vault::delete(&id)
+}
+
+#[tauri::command]
+fn master_status() -> vault::Status {
+    vault::status()
+}
+#[tauri::command(async)]
+fn master_unlock(password: String) -> R<bool> {
+    vault::unlock(&password)
+}
+#[tauri::command]
+fn master_lock() {
+    vault::lock()
+}
+/// An empty password removes the master password.
+#[tauri::command(async)]
+fn master_set(password: String, ids: Vec<String>) -> R<()> {
+    vault::set_master(&password, &ids)
 }
 
 #[tauri::command(async)]
@@ -325,9 +357,17 @@ async fn open_terminal(
             }
             _ => None,
         };
-        anyhow::Ok((ssh, stream))
+        let shell = match &ssh {
+            Some(s) if node.kind == Kind::Ssh => {
+                *s.back.x11.lock().unwrap() = node.opt.x11;
+                let cookie = node.opt.x11.then(x11::cookie);
+                Some(ssh::open_shell(&s.handle, cookie, &node.opt.startup, cols, rows).await?)
+            }
+            _ => None,
+        };
+        anyhow::Ok((ssh, stream, shell))
     };
-    let (ssh, stream) =
+    let (ssh, stream, shell) =
         tokio::select! { r = work => r.map_err(text)?, _ = stop.cancelled() => return Err(t!("Cancelled.")) };
     let tunnels = Arc::default();
     c.terminals
@@ -335,8 +375,7 @@ async fn open_terminal(
         .unwrap()
         .insert(tab.clone(), Terminal { tx, flow: flow.clone(), ssh: ssh.clone(), fs, tunnels, stop: stop.clone() });
     c.queue.retry_tab(&tab);
-    if let Some(s) = &ssh {
-        *s.back.x11.lock().unwrap() = node.opt.x11;
+    if ssh.is_some() {
         for t in node.opt.tunnels.iter().filter(|t| t.auto).cloned() {
             let what = t.port;
             if let Err(e) = tunnel_start(app.clone(), app.state(), tab.clone(), t).await {
@@ -348,10 +387,12 @@ async fn open_terminal(
         let mut rx = rx;
         let probe = ssh.as_ref().map(|s| s.handle.clone());
         let run = async {
+            if let Some(ch) = shell {
+                // `ssh` stays here so the connection lives as long as the shell
+                let _ssh = ssh;
+                return ssh::shell(ch, rx, flow).await;
+            }
             match (node.kind, ssh, stream) {
-                (Kind::Ssh, Some(s), _) => {
-                    ssh::shell(&s.handle, node.opt.x11.then(x11::cookie), &node.opt.startup, cols, rows, rx, flow).await
-                }
                 (Kind::Sftp, Some(s), _) => {
                     while !s.handle.is_closed() {
                         tokio::select! { x = rx.recv() => if matches!(x, None | Some(TermCmd::Close)) { break }, _ = tokio::time::sleep(std::time::Duration::from_secs(2)) => {} }
@@ -500,12 +541,17 @@ fn close_tab(app: AppHandle, a: State<Asks>, c: State<Core>, tab: String, keep: 
         c.queue.drop_tab(&tab);
     }
     c.relays.lock().unwrap().remove(&tab);
+    c.typed.lock().unwrap().remove(&tab);
     if let Some(s) = c.screens.lock().unwrap().remove(&tab) {
         s.close()
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
-        let _ = app.run_on_main_thread(move || rdpwin::close(&tab));
+        let _ = app.run_on_main_thread(move || {
+            #[cfg(windows)]
+            rdpwin::close(&tab);
+            clip::drop_tab(&tab)
+        });
     }
 }
 
@@ -601,12 +647,18 @@ async fn open_rdp(
     stored: bool,
     retry: bool,
     area: Area,
+    engine: String,
     out: Channel<InvokeResponseBody>,
 ) -> R<&'static str> {
     let stop = begin(&c, &tab);
     let ask_fn = asker(&app, &tab);
     let work = async {
-        let password = password(&app, &ask_fn, &node, &t!("Enter the Windows password"), stored, retry).await?;
+        let known = c.typed.lock().unwrap().get(&tab).filter(|_| !retry).cloned();
+        let password = match known {
+            Some(p) => p,
+            None => password(&app, &ask_fn, &node, &t!("Enter the Windows password"), stored, retry).await?,
+        };
+        c.typed.lock().unwrap().insert(tab.clone(), password.clone());
         let (mut host, mut port) = (node.host.clone(), node.port);
         if let Some(h) = hops(&app, &c, &tab, via).await? {
             let t = Tunnel { kind: "L".into(), host: node.host.clone(), host_port: node.port, ..Default::default() };
@@ -622,6 +674,9 @@ async fn open_rdp(
         rdp::Event::Connected => {
             let _ = a.emit("screen", Screen { tab: t.clone(), event: "connected" });
         }
+        rdp::Event::Ready => {
+            let _ = a.emit("screen", Screen { tab: t.clone(), event: "ready" });
+        }
         rdp::Event::Cursor(e) => {
             let _ = a.emit("screen", Screen { tab: t.clone(), event: e });
         }
@@ -629,8 +684,9 @@ async fn open_rdp(
             let _ = a.emit("screen", Screen { tab: t.clone(), event: "fullscreen" });
         }
         rdp::Event::Closed(why) => {
+            // A session that was replaced must not clean up after its successor
             #[cfg(any(windows, target_os = "macos"))]
-            {
+            if !stop.is_cancelled() {
                 // Do not destroy the control inside its own event
                 let (a, t) = (a.clone(), t.clone());
                 std::thread::spawn(move || {
@@ -643,6 +699,7 @@ async fn open_rdp(
             }
             // An old session must stay silent once its tab was reopened or closed
             if !stop.is_cancelled() {
+                rdp::log("closed");
                 a.state::<Core>().screens.lock().unwrap().remove(&t);
                 stop.cancel();
                 closed(&a, &t, why, false);
@@ -650,18 +707,39 @@ async fn open_rdp(
         }
     });
     #[cfg(windows)]
-    if node.opt.engine != "rust" && rdpwin::available() {
+    if engine != "rust" && rdpwin::available() {
         let (tx, rx) = tokio::sync::oneshot::channel();
-        let (a, t) = (app.clone(), tab.clone());
-        let o = rdpwin::Options { host, port, user: node.user, password, opt: node.opt };
+        let (a, t, events) = (app.clone(), tab.clone(), events.clone());
+        let o = rdpwin::Options {
+            host: host.clone(),
+            port,
+            user: node.user.clone(),
+            password: password.clone(),
+            opt: node.opt.clone(),
+        };
         app.run_on_main_thread(move || {
             rdpwin::close(&t);
+            clip::drop_tab(&t);
             let _ = tx.send(rdpwin::open(&a, &t, o, area.into(), move |e| events(e)));
         })
         .map_err(text)?;
-        rx.await.map_err(text)??;
-        return Ok("native");
+        // If Windows cannot embed its control, go on with the built-in engine
+        if rx.await.map_err(text)?.is_ok() {
+            return Ok("native");
+        }
+    } else {
+        let t = tab.clone();
+        let _ = app.run_on_main_thread(move || {
+            rdpwin::close(&t);
+            clip::drop_tab(&t)
+        });
     }
+    #[cfg(not(windows))]
+    let _ = engine;
+    if let Some(old) = c.screens.lock().unwrap().remove(&tab) {
+        old.close()
+    }
+    rdp::log("built-in engine: connecting");
     let o = rdp::Options {
         host,
         port,
@@ -670,6 +748,7 @@ async fn open_rdp(
         width: area.width.clamp(200, 8192) as u16,
         height: area.height.clamp(200, 8192) as u16,
         scale: area.scale,
+        admin: node.opt.admin,
     };
     let (trust, attach) = (c.trust.clone(), clipboard(&app, &tab));
     let s = tokio::task::spawn_blocking(move || rdp::start(o, trust, ask_fn, sink(out), events, attach))
@@ -688,6 +767,24 @@ fn rdp_place(app: AppHandle, tab: String, area: Area, show: bool, resize: bool) 
     }
     #[cfg(not(windows))]
     let _ = (app, tab, area, show, resize);
+}
+/// What the Windows RDP control shows right now, see `rdpwin::check`.
+#[tauri::command]
+async fn rdp_check(app: AppHandle, tab: String) -> R<&'static str> {
+    #[cfg(windows)]
+    {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        app.run_on_main_thread(move || {
+            let _ = tx.send(rdpwin::check(&tab));
+        })
+        .map_err(text)?;
+        rx.await.map_err(text)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, tab);
+        Ok("unknown")
+    }
 }
 #[tauri::command]
 fn rdp_focus(app: AppHandle, tab: String) {
@@ -781,6 +878,43 @@ async fn scan_ports(host: String, ports: String) -> R<Vec<u16>> {
 #[tauri::command]
 async fn dns_lookup(host: String) -> R<Vec<String>> {
     net::resolve(host.trim()).await.map_err(text)
+}
+/// Shares a folder over "http", "ftp" or "tftp" until stopped.
+#[tauri::command]
+async fn serve_start(
+    app: AppHandle,
+    c: State<'_, Core>,
+    kind: String,
+    dir: PathBuf,
+    port: u16,
+    write: bool,
+    password: String,
+) -> R<()> {
+    if let Some(old) = c.servers.lock().unwrap().remove(&kind) {
+        old.stop.cancel()
+    }
+    if kind == "ftp" && write && password.is_empty() {
+        return Err(t!("Set a password before you allow uploads."));
+    }
+    let log = move |line: String| {
+        let _ = app.emit("served", line);
+    };
+    let share = serve::Share::new(&dir, write, password, log).map_err(text)?;
+    let stop = CancellationToken::new();
+    let port = serve::start(&kind, port, share, stop.clone()).await.map_err(text)?;
+    let urls = serve::addresses().iter().map(|a| format!("{kind}://{a}:{port}/")).collect();
+    c.servers.lock().unwrap().insert(kind.clone(), Server { kind, dir, write, urls, stop });
+    Ok(())
+}
+#[tauri::command]
+fn serve_stop(c: State<Core>, kind: String) {
+    if let Some(s) = c.servers.lock().unwrap().remove(&kind) {
+        s.stop.cancel()
+    }
+}
+#[tauri::command]
+fn serve_list(c: State<Core>) -> Vec<Server> {
+    c.servers.lock().unwrap().values().cloned().collect()
 }
 #[tauri::command]
 async fn wake_on_lan(mac: String) -> R<()> {
@@ -1056,6 +1190,8 @@ fn data_dir() -> PathBuf {
 pub fn run() {
     let dir = data_dir();
     edit::clean(&dir.join("edit"));
+    vault::setup(&dir);
+    rdp::log_to(dir.join("logs").join("rdp.log"));
     let handle: Arc<std::sync::OnceLock<AppHandle>> = Arc::default();
     let h = handle.clone();
     let connect: transfer::Connect = Arc::new(move |tab| {
@@ -1068,8 +1204,10 @@ pub fn run() {
         trust: Arc::new(TrustStore::new(&dir)),
         terminals: Default::default(),
         screens: Default::default(),
+        typed: Default::default(),
         opening: Default::default(),
         jobs: Default::default(),
+        servers: Default::default(),
         relays: Default::default(),
         dir,
     };
@@ -1102,6 +1240,13 @@ pub fn run() {
             set_password,
             delete_password,
             copy_password,
+            master_status,
+            master_unlock,
+            master_lock,
+            master_set,
+            serve_start,
+            serve_stop,
+            serve_list,
             answer,
             open_terminal,
             tunnel_start,
@@ -1111,6 +1256,7 @@ pub fn run() {
             ssh_stats,
             ssh_cwd,
             rdp_place,
+            rdp_check,
             rdp_focus,
             open_mstsc,
             open_vnc,

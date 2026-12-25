@@ -15,7 +15,9 @@ The backend is Rust (`src-tauri/src`), the interface is Svelte 5 and TypeScript 
 | `files.rs`, `ftp.rs` | One set of file operations for this computer, SFTP and FTP |
 | `transfer.rs`, `edit.rs` | Transfer queue, folder comparison, editing in other programs |
 | `rdp.rs` | RDP with IronRDP, drawn on a canvas |
-| `rdpwin.rs`, `axhost.rs` | RDP with the Windows control |
+| `rdpwin.rs`, `axhost.rs` | RDP with the Windows control, and the ActiveX container it lives in |
+| `serve.rs` | HTTP, FTP and TFTP servers |
+| `vendor/ironrdp-pdu` | A copy with one fix, see its `README.devqn.md` |
 | `term.rs`, `net.rs` | Local shells, serial, Telnet, network tools |
 | `import/` | Importers of other tools |
 | `store.rs`, `vault.rs`, `trust.rs` | Session file, keychain, known servers |

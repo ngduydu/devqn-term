@@ -13,7 +13,9 @@ use ironrdp_client::{
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
-    sync::{Arc, Mutex},
+    io::Write,
+    path::PathBuf,
+    sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
 use tokio::sync::Semaphore;
@@ -27,11 +29,32 @@ pub struct Options {
     pub height: u16,
     /** Display scale in percent. */
     pub scale: u32,
+    /** Join the console session of the server. */
+    pub admin: bool,
+}
+
+static LOG: OnceLock<PathBuf> = OnceLock::new();
+/// Where `log` writes. Called once at start.
+pub fn log_to(path: PathBuf) {
+    let _ = LOG.set(path);
+}
+/// A small diagnostic log for bug reports. Never pass addresses, user names or passwords.
+pub fn log(line: impl std::fmt::Display) {
+    let Some(p) = LOG.get() else { return };
+    if std::fs::metadata(p).is_ok_and(|m| m.len() > 512 * 1024) {
+        let _ = std::fs::rename(p, p.with_extension("old.log"));
+    }
+    let _ = p.parent().map(std::fs::create_dir_all);
+    if let Ok(mut f) = std::fs::File::options().create(true).append(true).open(p) {
+        let _ = writeln!(f, "{} {line}", jiff::Zoned::now().strftime("%F %T%.3f"));
+    }
 }
 
 #[derive(Debug)]
 pub enum Event {
     Connected,
+    /// Signed in, so the desktop should be visible now (Windows control only).
+    Ready,
     Cursor(&'static str),
     /// The user asked to enter or leave full screen with the keyboard (Windows control only).
     FullScreen,
@@ -200,6 +223,7 @@ pub fn start(
         .with_color_depth(32)
         .with_desktop_scale_factor(o.scale.clamp(100, 500))
         .with_autologon(true)
+        .with_administrative_session(o.admin)
         .with_tls(true)
         .with_credssp(true)
         .with_tcp_connect_attempt_timeout(Duration::from_secs(15))

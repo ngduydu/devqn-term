@@ -315,25 +315,31 @@ async fn interactive(h: &mut Handle<Verifier>, user: &str, password: Option<&str
     Ok(false)
 }
 
-/// Runs the shell until the session ends.
-pub async fn shell(
+/// Starts a shell in a terminal.
+///
+/// This must be the first channel of the connection. OpenSSH shows its welcome text (the "message of the day" and
+/// the last sign-in) only to the first channel, so opening files or reading the load earlier would swallow it.
+pub async fn open_shell(
     h: &Handle<Verifier>,
     x11_cookie: Option<String>,
     startup: &str,
     cols: u16,
     rows: u16,
-    mut rx: mpsc::UnboundedReceiver<TermCmd>,
-    flow: Flow,
-) -> Result<()> {
+) -> Result<Channel<client::Msg>> {
     let ch = h.channel_open_session().await?;
     ch.request_pty(false, "xterm-256color", cols.into(), rows.into(), 0, 0, &[]).await?;
     if let Some(c) = x11_cookie {
         ch.request_x11(false, false, x11::PROTOCOL, c, 0).await?
     }
-    ch.request_shell(false).await?;
+    ch.request_shell(true).await?;
     if !startup.trim().is_empty() {
         ch.data_bytes(format!("{}\n", startup.trim()).into_bytes()).await?
     }
+    Ok(ch)
+}
+
+/// Runs the shell until the session ends.
+pub async fn shell(ch: Channel<client::Msg>, mut rx: mpsc::UnboundedReceiver<TermCmd>, flow: Flow) -> Result<()> {
     let (mut read, write) = ch.split();
     // Both directions run independently, so Ctrl+C works even while the screen is flooded
     let input = async {

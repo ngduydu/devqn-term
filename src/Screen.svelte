@@ -4,7 +4,7 @@
   import { listen } from '@tauri-apps/api/event';
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import Icon from './Icon.svelte';
-  import { address, app, chain, ui, withUser } from './app.svelte';
+  import { address, app, byId, chain, save, toast, ui, withUser } from './app.svelte';
   import { t } from './i18n.svelte';
   import { scancodes } from './keys';
   import type { Tab } from './types';
@@ -19,6 +19,10 @@
   let engine = $state<'native' | 'rust' | ''>('');
   let failed = false,
     asked = '';
+  /** Signed in: only now may the size change, and only now should there be a picture. */
+  let ready = false,
+    watch = 0;
+  const windows = navigator.userAgent.includes('Windows');
 
   function area() {
     const r = box.getBoundingClientRect(),
@@ -37,6 +41,8 @@
     why = '';
     engine = '';
     placed = '';
+    ready = false;
+    clearTimeout(watch);
     const node = await withUser(tab.node, tab.id, 'Administrator');
     if (!node) return stop(t('Cancelled.'));
     const out = new Channel<ArrayBuffer>(b => {
@@ -58,13 +64,41 @@
         stored: tab.stored,
         retry: failed,
         area: a,
+        engine: tab.node.Opt.engine,
         out
       });
     } catch (e) {
       stop(String(e));
     }
   }
+  /** Changes between the Windows control and the built-in engine, and remembers it for this session. */
+  async function change(to: '' | 'rust') {
+    tab.node.Opt.engine = to;
+    const saved = byId(tab.node.Id);
+    if (saved) {
+      saved.Opt.engine = to;
+      save();
+    }
+    if (full) await toggle();
+    connect();
+  }
+  // The Windows control can fail without telling: a black tab, or a window of its own. Look at the real screen a few
+  // times after sign-in, and go on with the built-in engine if there is never a picture.
+  function look(tries = 0, dark = 0) {
+    clearTimeout(watch);
+    watch = window.setTimeout(async () => {
+      if (engine !== 'native' || tab.state !== 'on') return;
+      const seen = await invoke<string>('rdp_check', { tab: tab.id }).catch(() => 'unknown');
+      if (engine !== 'native' || tab.state !== 'on' || seen === 'picture') return;
+      if (seen !== 'unknown') dark++;
+      if (dark >= 4 || (seen === 'outside' && dark >= 2)) {
+        toast(t('The Windows RDP control showed no picture, so the built-in engine is used now.'));
+        change('rust');
+      } else if (tries < 60) look(tries + 1, dark);
+    }, 2000);
+  }
   function stop(reason: string) {
+    clearTimeout(watch);
     // Ask for the password again only if it was refused
     failed = tab.state !== 'on' && reason.startsWith(t('Sign-in refused: check the user name, password and domain.'));
     tab.state = 'off';
@@ -89,7 +123,7 @@
   function fitLater() {
     clearTimeout(fitTimer);
     fitTimer = window.setTimeout(() => {
-      if (tab.state !== 'on' || !visible || box.clientWidth < 100) return;
+      if (tab.state !== 'on' || !visible || box.clientWidth < 100 || (engine === 'native' && !ready)) return;
       const a = area(),
         key = JSON.stringify({ ...a, x: 0, y: 0 });
       if (key === asked) return;
@@ -171,6 +205,10 @@
     if (engine === 'native') invoke('rdp_focus', { tab: tab.id });
     else cv?.focus();
   }
+  async function showLog() {
+    const dir = await invoke<string>('data_path');
+    invoke('reveal_local', { path: `${dir}\\logs\\rdp.log` }).catch(e => toast(String(e), true));
+  }
   const external = () =>
     invoke('open_mstsc', { host: tab.node.Host, port: tab.node.Port }).catch(e =>
       ui.alert(t('Could not open Remote Desktop'), String(e))
@@ -193,6 +231,14 @@
           if (tab.state === 'on' && active) toggle();
           return;
         }
+        if (e.payload.event === 'ready') {
+          setTimeout(() => {
+            ready = true;
+            fitLater();
+          }, 1500);
+          look();
+          return;
+        }
         if (e.payload.event !== 'connected') {
           cursor = e.payload.event;
           return;
@@ -208,6 +254,7 @@
       observer.disconnect();
       clearInterval(timer);
       clearTimeout(fitTimer);
+      clearTimeout(watch);
       off.forEach(o => o.then(f => f()));
       if (full) getCurrentWindow().setFullscreen(false);
     };
@@ -239,6 +286,13 @@
         Ctrl+Alt+Del
       </button>
     {:else if engine === 'native'}<small>{t('Ctrl+Alt+End sends Ctrl+Alt+Del')}</small>{/if}
+    {#if windows && engine}<button
+        class="flat"
+        title={t('Try this if the screen stays black or the picture is wrong.')}
+        onclick={() => change(engine === 'native' ? 'rust' : '')}
+      >
+        {engine === 'native' ? t('Black screen? Change engine') : t('Use the Windows engine')}
+      </button>{/if}
     <button class="flat" disabled={tab.state !== 'on'} onclick={toggle}>
       <Icon name="full" />
       {full ? t('Exit full screen') : t('Full screen')}
@@ -274,9 +328,11 @@
         <div>
           <button class="main" onclick={connect}>
             {t('Reconnect')}
-          </button>{#if navigator.userAgent.includes('Windows')}<button onclick={external}>
+          </button>{#if windows}<button onclick={() => change(tab.node.Opt.engine === 'rust' ? '' : 'rust')}>
+              {t('Try the other engine')}
+            </button><button onclick={external}>
               {t('Open in Remote Desktop')}
-            </button>{/if}
+            </button><button onclick={showLog}>{t('Show the log')}</button>{/if}
         </div>
       </div>
     {/if}

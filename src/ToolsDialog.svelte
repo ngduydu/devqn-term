@@ -3,11 +3,12 @@
   import { save as saveFile } from '@tauri-apps/plugin-dialog';
   import { writeText } from '@tauri-apps/plugin-clipboard-manager';
   import Modal from './Modal.svelte';
+  import Servers from './Servers.svelte';
   import { app, openShell } from './app.svelte';
   import { t } from './i18n.svelte';
 
   let { onclose }: { onclose: () => void } = $props();
-  type Tool = 'network' | 'key' | 'wake';
+  type Tool = 'network' | 'servers' | 'key' | 'wake';
   let tool = $state<Tool>('network'),
     busy = $state(false),
     result = $state(''),
@@ -84,6 +85,7 @@
     });
   const tabs: [Tool, string][] = [
     ['network', 'Network'],
+    ['servers', 'File servers'],
     ['key', 'SSH key'],
     ['wake', 'Wake on LAN']
   ];
@@ -130,6 +132,7 @@
           Traceroute
         </button>
       </div>
+    {:else if tool === 'servers'}<Servers />
     {:else if tool === 'key'}
       <label>{t('Comment')}<input bind:value={comment} /></label>
       <label>

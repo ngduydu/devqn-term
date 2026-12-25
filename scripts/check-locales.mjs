@@ -17,6 +17,10 @@ for (const f of files('src-tauri/src').filter(f => f.endsWith('.rs')))
 // Strings passed to t() through a variable
 for (const s of [
   'Network',
+  'File servers',
+  'Download in a browser, or with curl and wget',
+  'For FTP programs. Any user name works',
+  'For routers, switches and network boot',
   'SSH key',
   'Wake on LAN',
   'Waiting',
@@ -28,7 +32,6 @@ for (const s of [
   'Default shell'
 ])
   used.add(s);
-used.delete('Cannot open {0}'); // example in a comment
 
 let bad = false;
 for (const f of files('src/locales')) {

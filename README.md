@@ -38,11 +38,12 @@ Free, open source (MIT), with no session limit. For Windows, macOS and Linux.
 - Search in folders, permissions for whole trees, bookmarks, filter, hidden files, synchronized browsing
 
 **Remote desktops**
-- Windows: RDP uses the control built into Windows, the same one as Remote Desktop, with drives, printers and sound
+- Windows: RDP uses the control built into Windows, the same one as Remote Desktop, with drives, printers and sound.
+  If it shows no picture, the app changes to its own engine
 - macOS and Linux: RDP uses [IronRDP](https://github.com/Devolutions/IronRDP) with a shared clipboard. It can also be chosen on Windows
 - VNC through [noVNC](https://github.com/novnc/noVNC)
 
-**Tools**: port scan, DNS lookup, ping, traceroute, Wake-on-LAN
+**Tools**: port scan, DNS lookup, ping, traceroute, Wake-on-LAN, and HTTP, FTP and TFTP servers for a folder of this computer
 
 ## Import
 
@@ -71,6 +72,8 @@ While a remote desktop has the keyboard, keys go to the remote computer.
 ## Security
 
 - Passwords are kept in the keychain of your operating system, and only if you ask for it. They are never written to the session file.
+- An optional master password also encrypts them (Argon2id, AES-256-GCM) and is asked when the app starts.
+- The file servers are off until you start one, share one folder, and are read only unless you allow uploads.
 - The first time you connect, you are shown the key or certificate of the server. If it changes later, you are warned.
 - No telemetry, no account, no cloud. The app only connects to the servers you open.
 - Telnet, FTP without TLS and VNC are not encrypted. Use them through a tunnel or on a network you trust.
