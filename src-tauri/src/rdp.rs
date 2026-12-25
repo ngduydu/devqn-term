@@ -260,11 +260,16 @@ pub fn start(
         let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
         rt.block_on(async move {
             let mut why = t!("The session has ended.");
+            let mut seen = false;
             while let Some(e) = rx.recv().await {
                 match e {
                     RdpOutputEvent::Connected => events(Event::Connected),
                     RdpOutputEvent::DesktopUpdate(u) => {
                         let (px, w, h, r) = u.into_parts();
+                        if !seen && px.iter().any(|p| p & 0xFF_FFFF != 0) {
+                            seen = true;
+                            log("built-in engine: shows Picture")
+                        }
                         let Ok(p) = credit.acquire().await else { break };
                         p.forget();
                         frames(pack(px, [r.left, r.top, r.right - r.left + 1, r.bottom - r.top + 1, w.get(), h.get()]));

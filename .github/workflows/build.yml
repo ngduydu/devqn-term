@@ -21,8 +21,15 @@ jobs:
       - run: cargo test --lib
         working-directory: src-tauri
       - run: npx tauri build
+      - if: runner.os == 'Windows'
+        name: Remote Desktop to a real Windows Server
+        shell: pwsh
+        run: ./scripts/test-windows-rdp.ps1 -Exe src-tauri/target/release/devqn-term.exe -Out rdp-test
+      - if: runner.os == 'Windows' && always()
+        uses: actions/upload-artifact@v4
+        with: { name: rdp-test, path: rdp-test }
       - uses: actions/upload-artifact@v4
-        with: { name: "devqn-term-${{ matrix.os }}", path: src-tauri/target/release/bundle }
+        with: { name: 'devqn-term-${{ matrix.os }}', path: src-tauri/target/release/bundle }
   # A version tag makes a draft release with the installers. Publish it by hand after a last look.
   release:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -35,4 +42,4 @@ jobs:
       - run: |
           find out -type f \( -name '*-setup.exe' -o -name '*.msi' -o -name '*.dmg' -o -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' \) -print0 |
             xargs -0 gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --generate-notes
-        env: { GH_TOKEN: "${{ github.token }}" }
+        env: { GH_TOKEN: '${{ github.token }}' }

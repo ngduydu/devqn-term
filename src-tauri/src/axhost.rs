@@ -562,37 +562,40 @@ impl Control {
             }
             if !IsWindowVisible(self.host).as_bool()
                 || IsIconic(root).as_bool()
-                || GetForegroundWindow() != root
                 || GetWindowRect(self.host, &mut r).is_err()
             {
                 return View::Unknown;
             }
             let at = |x, y| POINT { x: r.left + (r.right - r.left) * x / 32, y: r.top + (r.bottom - r.top) * y / 32 };
-            if GetAncestor(WindowFromPoint(at(16, 16)), GA_ROOT) != root {
-                return View::Unknown;
-            }
+            let mine = |h: HWND| h == self.host || IsChild(self.host, h).as_bool();
+            let middle = WindowFromPoint(at(16, 16));
             // Another child of the main window, such as the web view, may have come to the front
-            if !IsChild(self.host, WindowFromPoint(at(16, 16))).as_bool() {
+            if !mine(middle) && GetAncestor(middle, GA_ROOT) == root {
                 let _ = SetWindowPos(self.host, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
                 return View::Unknown;
             }
             let dc = GetDC(None);
-            let mut seen = View::Unknown;
-            'all: for y in 1..32 {
-                for x in 1..32 {
-                    let p = at(x, y);
-                    match GetPixel(dc, p.x, p.y).0 {
-                        0 => seen = View::Black,
-                        u32::MAX => {} // outside the screen
-                        _ => {
-                            seen = View::Picture;
-                            break 'all;
-                        }
+            let (mut black, mut picture) = (0, false);
+            for p in (1..32).flat_map(|y| (1..32).map(move |x| at(x, y))) {
+                // Windows of other programs may cover parts of ours
+                if !mine(WindowFromPoint(p)) {
+                    continue;
+                }
+                match GetPixel(dc, p.x, p.y).0 {
+                    0 => black += 1,
+                    u32::MAX => {} // outside the screen
+                    _ => {
+                        picture = true;
+                        break;
                     }
                 }
             }
             ReleaseDC(None, dc);
-            seen
+            match (picture, black) {
+                (true, _) => View::Picture,
+                (_, 200..) => View::Black,
+                _ => View::Unknown,
+            }
         }
     }
 

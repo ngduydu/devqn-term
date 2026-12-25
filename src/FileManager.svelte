@@ -5,7 +5,9 @@
   import Icon from './Icon.svelte';
   import Queue from './Queue.svelte';
   import SyncDialog from './SyncDialog.svelte';
-  import { app, drag, reconnect, save, saveSettings, settings, ui } from './app.svelte';
+  import { invoke } from '@tauri-apps/api/core';
+  import { listen } from '@tauri-apps/api/event';
+  import { app, drag, reconnect, save, saveSettings, settings, toast, ui } from './app.svelte';
   import { t } from './i18n.svelte';
   import { Pane } from './pane.svelte';
   import type { Bookmark, Entry, Tab } from './types';
@@ -54,6 +56,41 @@
     if (y && !a.length) return twin(y, left) ? [twin(y, left)!, y] : null;
     return null;
   });
+  // ---- Upload changes of a local folder automatically ----
+  let watch = $state<{ root: string; target: string } | null>(null),
+    trouble = $state('');
+  // svelte-ignore state_referenced_locally
+  invoke<typeof watch>('watch_get', { tab: tab.id }).then(w => (watch = w));
+  onMount(() => {
+    const off = listen<{ tab: string; error: string }>('watched', ({ payload: x }) => {
+      if (x.tab === tab.id) trouble = x.error;
+    });
+    return () => void off.then(f => f());
+  });
+  async function toggleWatch() {
+    trouble = '';
+    if (watch) {
+      await invoke('watch_stop', { tab: tab.id });
+      watch = null;
+      return;
+    }
+    const w = { root: left.path, target: right.path };
+    const ok = await ui.confirm(
+      t('Upload every change from now on?'),
+      `${w.root}\n→ ${label(right)}: ${w.target}\n\n` +
+        t(
+          'Files you add or save in this folder replace the ones on the server, folders included. Nothing is deleted there. It stops when you close the tab.'
+        ),
+      t('Start')
+    );
+    if (!ok) return;
+    try {
+      await invoke('watch_start', { tab: tab.id, ...w });
+      watch = w;
+    } catch (e) {
+      toast(String(e), true);
+    }
+  }
   // The pair must not change while its dialog is open
   let pairOpen = $state.raw<Entry[]>([]);
 
@@ -155,6 +192,16 @@
       {t('Synchronize')}
     </button>
     <button
+      class={['flat', { on: watch }]}
+      aria-pressed={!!watch}
+      title={t('Uploads files as soon as you save them on this computer')}
+      onclick={toggleWatch}
+      disabled={!watch && (tab.state !== 'on' || !!left.tab || !left.path || !right.path)}
+    >
+      <Icon name="upload" />
+      {t('Auto upload')}
+    </button>
+    <button
       class="flat"
       disabled={!pair}
       title={t('Select a text file that exists on both sides')}
@@ -189,6 +236,9 @@
       {t('Bookmarks')}
     </button>
   </div>
+  {#if watch}<div class={['watching', { bad: trouble }]} role="status">
+      {t('Auto upload: {0} → {1}', watch.root, watch.target)}{trouble ? ` · ${trouble}` : ''}
+    </div>{/if}
   <div class="body" bind:this={body} style:grid-template-columns="minmax(0, {share}fr) 34px minmax(0, {100 - share}fr)">
     <section>
       <header>
@@ -299,6 +349,15 @@
   />{/if}
 
 <style>
+  .watching {
+    padding: 5px 14px;
+    background: var(--raise);
+    border-left: 3px solid var(--teal);
+    overflow-wrap: anywhere;
+  }
+  .watching.bad {
+    border-left-color: var(--red);
+  }
   .wrap {
     display: flex;
     flex-direction: column;

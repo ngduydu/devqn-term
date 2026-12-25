@@ -40,7 +40,10 @@ export const app = $state({
   panes: [''],
   /** Open dialogs. The active session gets the keyboard back when this returns to 0. */
   overlays: 0,
+  /** The node with the focus. It is also where a selection with Shift starts. */
   selected: '',
+  /** Every selected node of the session tree. */
+  picked: [] as string[],
   broadcast: false,
   /** Snippet being recorded, or null. */
   recording: null as string | null,
@@ -101,6 +104,31 @@ export const isSession = (n: Node) => n.Kind !== 'Folder';
 export function byId(id: string): Node | null {
   for (const n of walk(app.sessions)) if (n.Id === id) return n;
   return null;
+}
+/** The selected nodes. What is inside a selected folder is left out, because it goes along with the folder. */
+export function chosen(): Node[] {
+  const ids = new Set(app.picked);
+  const out: Node[] = [];
+  const go = (list: Node[]) => {
+    for (const n of list)
+      if (ids.has(n.Id)) out.push(n);
+      else go(n.Children);
+  };
+  go(app.sessions);
+  return out;
+}
+/** Ids of the visible rows of the session tree, from top to bottom. */
+export const rows = () => [...document.querySelectorAll<HTMLElement>('.tree [data-node]')].map(e => e.dataset.node!);
+export function pickOne(id: string) {
+  app.selected = id;
+  app.picked = id ? [id] : [];
+}
+/** Selects every row from the start of the selection to `id`. */
+export function pickTo(id: string) {
+  const all = rows(),
+    a = Math.max(0, all.indexOf(app.selected)),
+    b = all.indexOf(id);
+  app.picked = all.slice(Math.min(a, b), Math.max(a, b) + 1);
 }
 /** The list that directly contains a node. */
 export function ownerOf(id: string, list = app.sessions): Node[] | null {

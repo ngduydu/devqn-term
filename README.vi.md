@@ -11,6 +11,7 @@ Miễn phí, mã nguồn mở (MIT), không giới hạn số phiên. Dùng cho 
 - `Ctrl+Shift+P` tìm mọi phiên, tab và lệnh, gõ không dấu cũng ra
 - SSH kèm khung file, sửa file ngay trên server, thanh CPU/RAM/ổ đĩa/mạng, tunnel, đi qua máy trung gian, tự kết nối lại
 - Quản lý file hai khung như FileZilla cho SFTP, FTP, FTPS và cả phiên SSH: kéo thả, hàng đợi có tốc độ và tạm dừng, đứt mạng thì truyền tiếp, đồng bộ thư mục, so sánh file, chép thẳng từ server này sang server kia
+- Tự đẩy file: lưu trên máy là lên server ngay
 - Gõ vào mọi tab SSH cùng lúc, hoặc chạy một lệnh trên nhiều server rồi xem kết quả từng máy
 - Lệnh mẫu có ô hỏi giá trị `{{tên}}`, ghi lại thao tác gõ
 - RDP trên Windows dùng chính bộ Remote Desktop có sẵn của Windows; macOS và Linux dùng IronRDP. Nếu bộ của Windows không ra hình, app tự đổi sang IronRDP

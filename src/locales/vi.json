@@ -552,5 +552,16 @@
   "This port belongs to an SSH server, not FTP. Change the type of the session to SFTP.": "Cổng này là của server SSH, không phải FTP. Hãy đổi loại phiên sang SFTP.",
   "The server did not send the list of files: {0}": "Server không gửi được danh sách file: {0}",
   "no answer": "không trả lời",
-  "This server allows only one connection, so files cannot be copied within it.": "Server này chỉ cho một kết nối, nên không chép file ngay trong nó được."
+  "This server allows only one connection, so files cannot be copied within it.": "Server này chỉ cho một kết nối, nên không chép file ngay trong nó được.",
+  "Upload every change from now on?": "Từ giờ tự đẩy mọi thay đổi lên server?",
+  "Files you add or save in this folder replace the ones on the server, folders included. Nothing is deleted there. It stops when you close the tab.": "File bạn thêm hoặc lưu trong thư mục này, kể cả thư mục con, sẽ ghi đè lên file trên server. Không xóa gì trên server. Đóng tab là dừng.",
+  "Uploads files as soon as you save them on this computer": "Lưu file trên máy này là tự đẩy lên server",
+  "Auto upload": "Tự đẩy file",
+  "Auto upload: {0} → {1}": "Đang tự đẩy: {0} → {1}",
+  "This folder has more than {0} files. Watch a smaller one.": "Thư mục này có hơn {0} file. Chọn thư mục nhỏ hơn.",
+  "Delete {0} selected items?": "Xóa {0} mục đã chọn?",
+  "Their saved passwords are deleted too.": "Mật khẩu đã lưu của chúng cũng bị xóa.",
+  "Connect to {0} selected": "Kết nối {0} phiên đã chọn",
+  "Put into a new folder": "Gom vào thư mục mới",
+  "Delete {0} selected": "Xóa {0} mục đã chọn"
 }

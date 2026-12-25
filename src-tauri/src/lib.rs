@@ -19,6 +19,7 @@ pub mod transfer;
 pub mod trust;
 pub mod tunnel;
 pub mod vault;
+pub mod watch;
 pub mod x11;
 
 use anyhow::Context;
@@ -83,6 +84,15 @@ struct Core {
     queue: Arc<Queue>,
     /// The small file servers, by kind.
     servers: Mutex<HashMap<String, Server>>,
+    /// Watched folders, by tab.
+    watches: Mutex<HashMap<String, Watch>>,
+}
+#[derive(Clone, Serialize)]
+struct Watch {
+    root: PathBuf,
+    target: String,
+    #[serde(skip)]
+    stop: CancellationToken,
 }
 #[derive(Clone, Serialize)]
 struct Server {
@@ -548,6 +558,7 @@ fn close_tab(app: AppHandle, a: State<Asks>, c: State<Core>, tab: String, keep: 
         t.stop.cancel();
     }
     if !keep {
+        watch_stop(app.state(), tab.clone());
         c.queue.drop_tab(&tab);
     }
     c.relays.lock().unwrap().remove(&tab);
@@ -1184,6 +1195,36 @@ async fn transfer_resolve(c: State<'_, Core>, ids: Vec<u64>, rule: transfer::Rul
     c.queue.resolve(&ids, rule);
     Ok(())
 }
+#[derive(Clone, Serialize)]
+struct Watched {
+    tab: String,
+    error: String,
+}
+/// Uploads what changes in `root` to `target` until stopped or the tab is closed.
+#[tauri::command]
+async fn watch_start(app: AppHandle, c: State<'_, Core>, tab: String, root: PathBuf, target: String) -> R<()> {
+    let stop = CancellationToken::new();
+    let job = watch::Job { root: root.clone(), tab: tab.clone(), target: target.clone() };
+    let t = tab.clone();
+    let tell = move |error| {
+        let _ = app.emit("watched", Watched { tab: t.clone(), error });
+    };
+    watch::start(c.queue.clone(), job, stop.clone(), tell).await.map_err(text)?;
+    if let Some(old) = c.watches.lock().unwrap().insert(tab, Watch { root, target, stop }) {
+        old.stop.cancel()
+    }
+    Ok(())
+}
+#[tauri::command]
+fn watch_stop(c: State<Core>, tab: String) {
+    if let Some(w) = c.watches.lock().unwrap().remove(&tab) {
+        w.stop.cancel()
+    }
+}
+#[tauri::command]
+fn watch_get(c: State<Core>, tab: String) -> Option<Watch> {
+    c.watches.lock().unwrap().get(&tab).cloned()
+}
 /// `limit` is in KB per second, 0 for none.
 #[tauri::command]
 async fn transfer_setup(c: State<'_, Core>, max: usize, limit: u64, keep_time: bool) -> R<()> {
@@ -1218,6 +1259,7 @@ pub fn run() {
         opening: Default::default(),
         jobs: Default::default(),
         servers: Default::default(),
+        watches: Default::default(),
         relays: Default::default(),
         dir,
     };
@@ -1307,7 +1349,10 @@ pub fn run() {
             transfer_add,
             transfer_do,
             transfer_resolve,
-            transfer_setup
+            transfer_setup,
+            watch_start,
+            watch_stop,
+            watch_get
         ])
         .run(tauri::generate_context!())
         .expect("could not start DevQN Term");

@@ -215,7 +215,12 @@ impl Queue {
         })
     }
 
-    async fn fs(&self, tab: &str) -> Result<Fs> {
+    /// Whether a file is still waiting for this target or on its way to it.
+    pub fn busy_with(&self, tab: &str, target: &str) -> bool {
+        let q = self.inner.lock().unwrap();
+        q.items.values().any(|i| i.to == tab && i.target == target && matches!(i.state, State::Waiting | State::Active))
+    }
+    pub async fn fs(&self, tab: &str) -> Result<Fs> {
         if tab.is_empty() {
             return Ok(Fs::Local);
         }

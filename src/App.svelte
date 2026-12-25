@@ -25,6 +25,7 @@
     app,
     asks,
     byId,
+    chosen,
     closeTab,
     cycle,
     drag,
@@ -34,7 +35,10 @@
     openShell,
     openTab,
     ownerOf,
+    pickOne,
+    pickTo,
     reconnect,
+    rows,
     served,
     save,
     saveSettings,
@@ -113,29 +117,51 @@
     save();
     for (const [from, to] of copies) invoke('copy_password', { from, to }).catch(() => {});
   }
-  async function remove(n: Node) {
-    const inside = [...walk([n])].filter(isSession);
-    const folder = n.Kind === 'Folder';
-    if (
-      !(await ui.confirm(
-        folder ? t('Delete the folder "{0}"?', n.Name) : t('Delete the session "{0}"?', n.Name),
-        folder
+  async function remove(list: Node[]) {
+    if (!list.length) return;
+    const inside = [...walk(list)].filter(isSession);
+    const one = list.length === 1 ? list[0] : null;
+    const names = list.slice(0, 12).map(n => n.Name);
+    if (list.length > 12) names.push(t('and {0} more', list.length - 12));
+    const folder = list.some(n => n.Kind === 'Folder');
+    const ok = await ui.confirm(
+      !one
+        ? t('Delete {0} selected items?', list.length)
+        : folder
+          ? t('Delete the folder "{0}"?', one.Name)
+          : t('Delete the session "{0}"?', one.Name),
+      (one ? '' : names.join('\n') + '\n\n') +
+        (folder
           ? t('The {0} sessions inside and their saved passwords are deleted too.', inside.length)
-          : t('Its saved password is deleted too.'),
-        t('Delete'),
-        true
-      ))
-    )
-      return;
-    const list = ownerOf(n.Id);
-    if (!list) return;
-    list.splice(
-      list.findIndex(x => x.Id === n.Id),
-      1
+          : one
+            ? t('Its saved password is deleted too.')
+            : t('Their saved passwords are deleted too.')),
+      t('Delete'),
+      true
     );
-    app.selected = '';
+    if (!ok) return;
+    for (const n of list) take(n);
+    pickOne('');
     await save();
     for (const x of inside) invoke('delete_password', { id: x.Id }).catch(() => {});
+  }
+  /** Takes a node out of the list that contains it. */
+  function take(n: Node): Node | undefined {
+    const from = ownerOf(n.Id);
+    return from?.splice(
+      from.findIndex(x => x.Id === n.Id),
+      1
+    )[0];
+  }
+  async function group(list: Node[]) {
+    const Name = await ui.prompt(t('Folder name'));
+    if (!Name || !list.length) return;
+    const into = ownerOf(list[0].Id) ?? app.sessions,
+      at = into.findIndex(x => x.Id === list[0].Id);
+    const folder = newNode('Folder', { Name, Children: list.map(take).filter(n => n !== undefined) });
+    into.splice(Math.min(at, into.length), 0, folder);
+    pickOne(folder.Id);
+    save();
   }
   function openAll(n: Node) {
     for (const x of [...walk([n])]) if (isSession(x)) openTab(x);
@@ -162,15 +188,11 @@
     over = '';
     if (!d?.on || !document.elementFromPoint(e.clientX, e.clientY)?.closest('.tree')) return;
     const hit = byId(nodeAt(e));
-    if (hit && [...walk([d.node])].some(n => n.Id === hit.Id)) return;
-    const from = ownerOf(d.node.Id),
-      to = !hit ? app.sessions : hit.Kind === 'Folder' ? hit.Children : ownerOf(hit.Id)!;
-    if (!from) return;
-    const [n] = from.splice(
-      from.findIndex(x => x.Id === d.node.Id),
-      1
-    );
-    to.splice(hit && hit.Kind !== 'Folder' ? to.findIndex(x => x.Id === hit.Id) : to.length, 0, n);
+    const moved = app.picked.includes(d.node.Id) ? chosen() : [d.node];
+    if (hit && [...walk(moved)].some(n => n.Id === hit.Id)) return;
+    const to = !hit ? app.sessions : hit.Kind === 'Folder' ? hit.Children : ownerOf(hit.Id)!;
+    const nodes = moved.map(take).filter(n => n !== undefined);
+    to.splice(hit && hit.Kind !== 'Folder' ? to.findIndex(x => x.Id === hit.Id) : to.length, 0, ...nodes);
     if (hit?.Kind === 'Folder') hit.IsExpanded = true;
     save();
   }
@@ -256,9 +278,32 @@
     e.preventDefault();
   }
   function treeKeys(e: KeyboardEvent) {
-    const n = byId(app.selected);
-    if (n && e.key === 'Delete') remove(n);
+    const n = byId(app.selected),
+      all = rows();
+    const go = (id: string | undefined) => {
+      if (!id) return;
+      if (e.shiftKey) pickTo(id);
+      else pickOne(id);
+      const row = document.querySelector<HTMLElement>(`.tree [data-node="${CSS.escape(id)}"]`);
+      row?.focus();
+      row?.scrollIntoView({ block: 'nearest' });
+    };
+    // With Shift the start stays, so step from the row that has the focus
+    const at = all.indexOf((document.activeElement as HTMLElement | null)?.dataset.node ?? app.selected);
+    if (e.key === 'Delete') remove(chosen());
     else if (n && e.key === 'F2') edit(n);
+    else if ((e.ctrlKey || e.metaKey) && e.code === 'KeyA') app.picked = all;
+    else if (e.key === 'Escape') pickOne('');
+    else if (e.key === 'ArrowDown') go(all[at + 1]);
+    else if (e.key === 'ArrowUp') go(all[at < 0 ? all.length - 1 : at - 1]);
+    else if (e.key === 'Home') go(all[0]);
+    else if (e.key === 'End') go(all.at(-1));
+    else if (n?.Kind === 'Folder' && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) {
+      n.IsExpanded = e.key === 'ArrowRight';
+      save();
+    } else return;
+    e.preventDefault();
+    e.stopPropagation();
   }
   function openMenu(e: MouseEvent, m: Omit<Menu, 'x' | 'y'>) {
     e.preventDefault();
@@ -490,7 +535,7 @@
         onkeydown={treeKeys}
         oncontextmenu={e => {
           if (!(e.target as HTMLElement).closest('[data-node]')) {
-            app.selected = '';
+            pickOne('');
             openMenu(e, { kind: 'node', node: null });
           }
         }}
@@ -646,14 +691,20 @@
       </button>
     {:else if menu.kind === 'node'}
       {const n = $derived(menu.node)}
-      {#if n}
+      {const many = $derived(n ? chosen() : [])}
+      {#if many.length > 1}
+        <button onclick={() => many.forEach(openAll)}>{t('Connect to {0} selected', many.length)}</button>
+        <button onclick={() => group(many)}>{t('Put into a new folder')}</button>
+        <button onclick={() => remove(many)}>{t('Delete {0} selected', many.length)}<kbd>Del</kbd></button>
+        <hr />
+      {:else if n}
         <button onclick={() => openAll(n)}>{n.Kind === 'Folder' ? t('Connect to all inside') : t('Connect')}</button>
         {#if n.Kind === 'Ssh'}<button onclick={() => openFiles(n)}>{t('Open files only')}</button>{/if}
         <button onclick={() => edit(n)}>{n.Kind === 'Folder' ? t('Rename') : t('Edit')}</button><button
           onclick={() => duplicate(n)}
         >
           {t('Duplicate')}
-        </button><button onclick={() => remove(n)}>{t('Delete')}</button>
+        </button><button onclick={() => remove([n])}>{t('Delete')}</button>
         <hr />
       {/if}
       <button onclick={create}>{t('New session here')}</button><button onclick={createFolder}>

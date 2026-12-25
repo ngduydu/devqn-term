@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.0
+
+- Select several sessions with Ctrl, Shift or Ctrl+A, then connect, move, group or delete them together. Arrow keys work in the list
+- Auto upload: files saved in a local folder go to the server right away, over SFTP or FTP
+- The build opens a real Remote Desktop session on Windows Server and fails if there is no picture
+
 ## 1.2.1
 
 - FTP works with servers behind NAT, servers that require TLS, implicit TLS on port 990, active mode only, and servers that want data connections to resume the TLS session

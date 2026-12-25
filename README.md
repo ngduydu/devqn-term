@@ -35,6 +35,7 @@ Free, open source (MIT), with no session limit. For Windows, macOS and Linux.
 - Existing files: ask, replace, replace if newer, resume, keep both or skip
 - Show differences, synchronize folders with a preview, compare two text files and merge changes
 - Edit in the built-in editor with syntax colors, or in your own program with upload on every save
+- Auto upload: save a file here and it is on the server, folders included
 - Search in folders, permissions for whole trees, bookmarks, filter, hidden files, synchronized browsing
 
 **Remote desktops**

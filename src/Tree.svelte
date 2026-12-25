@@ -2,7 +2,7 @@
   import Self from './Tree.svelte';
   import Icon from './Icon.svelte';
   import KindIcon from './KindIcon.svelte';
-  import { address, app, openTab, save } from './app.svelte';
+  import { address, app, openTab, pickOne, pickTo, save } from './app.svelte';
   import { colors, type Node } from './types';
 
   let {
@@ -28,21 +28,26 @@
 
 {#each list as n (n.Id)}
   <div
-    class={['item', { sel: app.selected === n.Id, over: over === n.Id }]}
+    class={['item', { sel: app.picked.includes(n.Id), over: over === n.Id }]}
     data-node={n.Id}
     style:padding-left="{8 + depth * 15}px"
     role="treeitem"
     tabindex="0"
-    aria-selected={app.selected === n.Id}
+    aria-selected={app.picked.includes(n.Id)}
     title={n.Kind === 'Folder' ? n.Name : address(n) + (n.Note ? '\n' + n.Note : '')}
-    onclick={() => {
-      app.selected = n.Id;
+    onclick={e => {
+      if (e.shiftKey) return pickTo(n.Id);
+      if (e.ctrlKey || e.metaKey) {
+        app.selected = n.Id;
+        app.picked = app.picked.includes(n.Id) ? app.picked.filter(x => x !== n.Id) : [...app.picked, n.Id];
+        return;
+      }
+      pickOne(n.Id);
       if (n.Kind === 'Folder') activate(n);
     }}
-    ondblclick={() => n.Kind !== 'Folder' && activate(n)}
-    onfocus={() => (app.selected = n.Id)}
+    ondblclick={e => n.Kind !== 'Folder' && !e.ctrlKey && !e.shiftKey && !e.metaKey && activate(n)}
     oncontextmenu={e => {
-      app.selected = n.Id;
+      if (!app.picked.includes(n.Id)) pickOne(n.Id);
       onmenu(e, n);
     }}
     onpointerdown={e => ongrab(e, n)}
