@@ -1,0 +1,16 @@
+bin/
+obj/
+dist/
+.vs/
+*.user
+
+# Dữ liệu cá nhân: không bao giờ đưa lên git
+data/
+sessions.json*
+known_hosts.json
+*.ini
+*.mxtsessions
+*.rdp
+*.ppk
+*.pem
+id_*
