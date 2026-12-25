@@ -2,7 +2,7 @@
   import { writeText } from '@tauri-apps/plugin-clipboard-manager';
   import Icon from './Icon.svelte';
   import Modal from './Modal.svelte';
-  import { address, app, byId, newNode, save, toast, ui } from './app.svelte';
+  import { address, app, byId, newNode, save, toast, ui } from './state.svelte';
   import { t } from './i18n.svelte';
   import { carriers, refresh, running, start, stop } from './tunnels.svelte';
   import type { Node, Tunnel } from './types';

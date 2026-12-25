@@ -4,7 +4,7 @@
   import { listen } from '@tauri-apps/api/event';
   import Icon from './Icon.svelte';
   import Modal from './Modal.svelte';
-  import { focused, size, when } from './app.svelte';
+  import { focused, size, when } from './state.svelte';
   import { t } from './i18n.svelte';
   import type { Pane } from './pane.svelte';
   import { folderOf } from './transfers.svelte';

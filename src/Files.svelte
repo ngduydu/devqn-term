@@ -4,7 +4,7 @@
   import { open } from '@tauri-apps/plugin-dialog';
   import FilePane from './FilePane.svelte';
   import Icon from './Icon.svelte';
-  import { saveSettings, settings, size } from './app.svelte';
+  import { saveSettings, settings, size } from './state.svelte';
   import { t } from './i18n.svelte';
   import { Pane } from './pane.svelte';
   import { act, queue, remaining, transfer, transfers, unfinished } from './transfers.svelte';

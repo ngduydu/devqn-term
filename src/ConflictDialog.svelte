@@ -1,6 +1,6 @@
 <script lang="ts">
   import Modal from './Modal.svelte';
-  import { size, when } from './app.svelte';
+  import { size, when } from './state.svelte';
   import { t } from './i18n.svelte';
   import { act, resolve, transfers } from './transfers.svelte';
   import type { Rule } from './types';

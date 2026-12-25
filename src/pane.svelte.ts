@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
-import { app, fold, saveSettings, settings, ui } from './app.svelte';
+import { app, fold, saveSettings, settings, ui } from './state.svelte';
 import { t } from './i18n.svelte';
 import { transfer } from './transfers.svelte';
 import type { Entry, Listing } from './types';

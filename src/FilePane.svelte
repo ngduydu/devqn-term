@@ -7,7 +7,7 @@
   import Editor from './Editor.svelte';
   import FindDialog from './FindDialog.svelte';
   import Icon from './Icon.svelte';
-  import { decode, fold, settings, size, ui, when } from './app.svelte';
+  import { decode, fold, settings, size, ui, when } from './state.svelte';
   import { t } from './i18n.svelte';
   import { dragged, panes, type Pane, type SortKey } from './pane.svelte';
   import { onArrive, transfer } from './transfers.svelte';

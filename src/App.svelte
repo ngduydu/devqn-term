@@ -52,7 +52,7 @@
     ui,
     unlock,
     walk
-  } from './app.svelte';
+  } from './state.svelte';
   import { detect, setLanguage, t } from './i18n.svelte';
   import { launch, running } from './tunnels.svelte';
   import { setup, transfers, unfinished } from './transfers.svelte';

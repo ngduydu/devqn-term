@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { app, byId, chain, isSession, toast, walk, withUser } from './app.svelte';
+import { app, byId, chain, isSession, toast, walk, withUser } from './state.svelte';
 import { t } from './i18n.svelte';
 import type { Node, Tunnel } from './types';
 

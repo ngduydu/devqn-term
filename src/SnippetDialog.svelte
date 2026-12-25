@@ -1,7 +1,7 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
   import Modal from './Modal.svelte';
-  import { app, saveSettings, settings, type, ui } from './app.svelte';
+  import { app, saveSettings, settings, type, ui } from './state.svelte';
   import { t } from './i18n.svelte';
   import type { Snippet } from './types';
 

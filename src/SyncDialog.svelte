@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
   import Modal from './Modal.svelte';
-  import { size, ui, when } from './app.svelte';
+  import { size, ui, when } from './state.svelte';
   import { t } from './i18n.svelte';
   import type { Pane } from './pane.svelte';
   import { transfer } from './transfers.svelte';

@@ -26,7 +26,7 @@ The backend is Rust (`src-tauri/src`), the interface is Svelte 5 and TypeScript 
 | Interface | Purpose |
 | --- | --- |
 | `App.svelte` | Window, tabs, panes, keyboard |
-| `app.svelte.ts` | Shared state and helpers |
+| `state.svelte.ts` | Shared state and helpers |
 | `Terminal`, `Screen`, `Vnc`, `FileManager` | Content of a tab |
 | `pane.svelte.ts`, `transfers.svelte.ts` | State of a file panel and of the transfer queue |
 | `locales/` | Translations |

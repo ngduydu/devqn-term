@@ -1,7 +1,7 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
   import Modal from './Modal.svelte';
-  import { app, chain, chosen, fold, ui, walk } from './app.svelte';
+  import { app, chain, chosen, fold, ui, walk } from './state.svelte';
   import { t } from './i18n.svelte';
 
   let { onclose }: { onclose: () => void } = $props();

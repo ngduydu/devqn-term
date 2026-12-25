@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, type Snippet } from 'svelte';
-  import { asOverlay } from './app.svelte';
+  import { asOverlay } from './state.svelte';
   let {
     title,
     width = 440,

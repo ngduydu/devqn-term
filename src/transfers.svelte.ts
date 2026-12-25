@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { settings, ui } from './app.svelte';
+import { settings, ui } from './state.svelte';
 import { t } from './i18n.svelte';
 import type { Rule, Transfer } from './types';
 

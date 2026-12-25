@@ -7,7 +7,7 @@
   import SyncDialog from './SyncDialog.svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { listen } from '@tauri-apps/api/event';
-  import { app, byId, drag, reconnect, save, saveSettings, settings, toast, ui } from './app.svelte';
+  import { app, byId, drag, reconnect, save, saveSettings, settings, toast, ui } from './state.svelte';
   import { t } from './i18n.svelte';
   import { Pane } from './pane.svelte';
   import type { Bookmark, Entry, Tab } from './types';

@@ -1,6 +1,6 @@
 <script lang="ts">
   import Modal from './Modal.svelte';
-  import { asks, focused, type Answer, type Ask } from './app.svelte';
+  import { asks, focused, type Answer, type Ask } from './state.svelte';
   import { t } from './i18n.svelte';
 
   let { ask }: { ask: Ask } = $props();

@@ -2,7 +2,7 @@
   import { invoke } from '@tauri-apps/api/core';
   import { open } from '@tauri-apps/plugin-dialog';
   import Modal from './Modal.svelte';
-  import { app, focused, isSession, ui, walk } from './app.svelte';
+  import { app, focused, isSession, ui, walk } from './state.svelte';
   import { t } from './i18n.svelte';
   import { colors, kindNames, ports, type Kind, type Node } from './types';
 

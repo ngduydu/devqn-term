@@ -1,6 +1,6 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
-  import { size } from './app.svelte';
+  import { size } from './state.svelte';
   import { t } from './i18n.svelte';
   import type { Tab } from './types';
 

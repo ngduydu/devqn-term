@@ -2,7 +2,7 @@
   import { invoke } from '@tauri-apps/api/core';
   import { open } from '@tauri-apps/plugin-dialog';
   import Modal from './Modal.svelte';
-  import { app, save, ui, when } from './app.svelte';
+  import { app, save, ui, when } from './state.svelte';
   import { t } from './i18n.svelte';
   import type { Node } from './types';
 

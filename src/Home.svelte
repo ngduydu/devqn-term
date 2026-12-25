@@ -1,7 +1,7 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
   import KindIcon from './KindIcon.svelte';
-  import { address, app, byId, openTab, settings } from './app.svelte';
+  import { address, app, byId, openTab, settings } from './state.svelte';
   import { t } from './i18n.svelte';
   import { colors } from './types';
 

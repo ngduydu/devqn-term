@@ -6,7 +6,7 @@
   import { readText, writeText } from '@tauri-apps/plugin-clipboard-manager';
   import RFB from '@novnc/novnc';
   import Icon from './Icon.svelte';
-  import { app, chain, ui } from './app.svelte';
+  import { app, chain, ui } from './state.svelte';
   import { t } from './i18n.svelte';
   import type { Node, Tab } from './types';
 

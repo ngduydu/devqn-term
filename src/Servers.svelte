@@ -2,7 +2,7 @@
   import { invoke } from '@tauri-apps/api/core';
   import { open } from '@tauri-apps/plugin-dialog';
   import { writeText } from '@tauri-apps/plugin-clipboard-manager';
-  import { served, toast } from './app.svelte';
+  import { served, toast } from './state.svelte';
   import { t } from './i18n.svelte';
 
   interface Server {

@@ -5,7 +5,7 @@
   import { getCurrentWebview } from '@tauri-apps/api/webview';
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import Icon from './Icon.svelte';
-  import { address, app, asks, byId, chain, save, saveSettings, settings, toast, ui, withUser } from './app.svelte';
+  import { address, app, asks, byId, chain, save, saveSettings, settings, toast, ui, withUser } from './state.svelte';
   import { t } from './i18n.svelte';
   import { scancodes } from './keys';
   import type { Tab } from './types';

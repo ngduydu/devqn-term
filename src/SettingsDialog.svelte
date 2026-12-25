@@ -2,7 +2,7 @@
   import { invoke } from '@tauri-apps/api/core';
   import { open as openFile, save as saveFile } from '@tauri-apps/plugin-dialog';
   import Modal from './Modal.svelte';
-  import { app, isSession, saveSettings, settings, toast, ui, unlock, walk } from './app.svelte';
+  import { app, isSession, saveSettings, settings, toast, ui, unlock, walk } from './state.svelte';
   import { languages, setLanguage, t } from './i18n.svelte';
   import { themes } from './themes';
   import { setup } from './transfers.svelte';

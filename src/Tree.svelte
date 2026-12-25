@@ -2,7 +2,7 @@
   import Self from './Tree.svelte';
   import Icon from './Icon.svelte';
   import KindIcon from './KindIcon.svelte';
-  import { address, app, openTab, pickOne, pickTo, save } from './app.svelte';
+  import { address, app, openTab, pickOne, pickTo, save } from './state.svelte';
   import { colors, type Node } from './types';
 
   let {

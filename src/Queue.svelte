@@ -1,6 +1,6 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
-  import { app, drag, saveSettings, settings, size } from './app.svelte';
+  import { app, drag, saveSettings, settings, size } from './state.svelte';
   import { t } from './i18n.svelte';
   import { act, queue, remaining, setup, transfers, unfinished } from './transfers.svelte';
   import type { Transfer } from './types';

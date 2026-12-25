@@ -8,7 +8,7 @@
   import { EditorView } from '@codemirror/view';
   import { oneDark } from '@codemirror/theme-one-dark';
   import Modal from './Modal.svelte';
-  import { decode, ui } from './app.svelte';
+  import { decode, ui } from './state.svelte';
   import { t } from './i18n.svelte';
 
   interface Side {

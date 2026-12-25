@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import Icon from './Icon.svelte';
   import KindIcon from './KindIcon.svelte';
-  import { address, app, asOverlay, focused, fold, isSession, openTab, show, walk } from './app.svelte';
+  import { address, app, asOverlay, focused, fold, isSession, openTab, show, walk } from './state.svelte';
   import { t } from './i18n.svelte';
   import type { Kind } from './types';
 

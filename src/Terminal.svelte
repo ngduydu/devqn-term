@@ -14,7 +14,7 @@
   import Files from './Files.svelte';
   import Icon from './Icon.svelte';
   import Monitor from './Monitor.svelte';
-  import { address, app, chain, cycle, drag, saveSettings, settings, toast, type, ui, withUser } from './app.svelte';
+  import { address, app, chain, cycle, drag, saveSettings, settings, toast, type, ui, withUser } from './state.svelte';
   import { t } from './i18n.svelte';
   import { highlighter } from './highlight';
   import { themes } from './themes';

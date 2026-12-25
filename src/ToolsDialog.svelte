@@ -4,7 +4,7 @@
   import { writeText } from '@tauri-apps/plugin-clipboard-manager';
   import Modal from './Modal.svelte';
   import Servers from './Servers.svelte';
-  import { app, byId, openShell, save, ui } from './app.svelte';
+  import { app, byId, openShell, save, ui } from './state.svelte';
   import { t } from './i18n.svelte';
 
   let { onclose }: { onclose: () => void } = $props();
