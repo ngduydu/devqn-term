@@ -1,0 +1,24 @@
+name: build
+on: { push: { branches: [main], tags: ['v*'] }, pull_request: {} }
+permissions: { contents: read }
+jobs:
+  build:
+    strategy: { fail-fast: false, matrix: { os: [windows-latest, macos-latest, ubuntu-22.04] } }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev libssl-dev libdbus-1-dev pkg-config
+      - if: runner.os == 'Windows'
+        run: choco install nasm -y; echo "C:\Program Files\NASM" >> $env:GITHUB_PATH
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: rustup update stable
+      - run: npm ci
+      - run: npm run check
+      - run: npm run build
+      - run: cargo test --lib
+        working-directory: src-tauri
+      - run: npx tauri build
+      - uses: actions/upload-artifact@v4
+        with: { name: "devqn-term-${{ matrix.os }}", path: src-tauri/target/release/bundle }

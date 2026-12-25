@@ -1,13 +1,13 @@
-bin/
-obj/
+node_modules/
 dist/
-.vs/
-*.user
+dist-web/
+src-tauri/target/
+src-tauri/gen/
 
 # Dữ liệu cá nhân: không bao giờ đưa lên git
-data/
+/data/
 sessions.json*
-known_hosts.json
+trusted.json
 *.ini
 *.mxtsessions
 *.rdp

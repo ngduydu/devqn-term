@@ -1,0 +1,53 @@
+[package]
+name = "devqn-term"
+version = "0.2.0"
+description = "Trình quản lý phiên SSH, SFTP và RDP"
+authors = ["DEVQN"]
+license = "MIT"
+edition = "2024"
+
+[lib]
+name = "devqn_term"
+crate-type = ["rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+dirs = "6"
+portable-pty = "0.9"
+russh = "0.67"
+russh-sftp = "4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-util", "fs"] }
+tokio-util = "0.7"
+uuid = { version = "1", features = ["v4", "serde"] }
+
+# RDP thuần Rust, chạy được trên cả ba hệ điều hành
+ironrdp = { version = "0.19", features = ["input", "pdu"] }
+ironrdp-client = { version = "0.3", features = ["rustls", "clipboard"] }
+ironrdp-tls = { version = "0.3" }
+ironrdp-cliprdr = "0.10"
+ironrdp-cliprdr-native = "0.10"
+tauri-plugin-clipboard-manager = "2"
+
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3", features = ["windows-native"] }
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", features = ["apple-native"] }
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+strip = true
+lto = "thin"
+panic = "unwind"

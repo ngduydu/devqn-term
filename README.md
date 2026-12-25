@@ -1,19 +1,21 @@
 # DevQN Term
 
-Trình quản lý phiên SSH và RDP cho Windows. Mã nguồn mở, không giới hạn số phiên.
+Trình quản lý phiên SSH, SFTP và RDP. Mã nguồn mở, không giới hạn số phiên. Viết bằng Rust, Tauri 2 và Svelte 5 để chạy trên Windows, macOS và Linux.
 
-*Open-source SSH/RDP/SFTP session manager for Windows. No session limit. The interface is in Vietnamese.*
+*Open-source SSH, SFTP and RDP session manager built with Rust, Tauri 2 and Svelte 5. No session limit. The interface is in Vietnamese.*
 
-> Bản 0.1, còn mới. Hãy thử với server không quan trọng trước.
+> Bản 0.2, còn mới. Hãy thử với server không quan trọng trước.
 
 ## Có gì
 
-- Cây phiên có thư mục: thêm, sửa, nhân bản, kéo thả, tìm theo tên, IP, user
-- SSH bằng mật khẩu, private key hoặc OTP
-- SFTP cạnh terminal: kéo thả để tải lên, tải xuống cả thư mục, sửa file trên server bằng Notepad
-- RDP ngay trong tab
-- Gõ một lần cho nhiều máy
-- Nhập phiên SSH/RDP từ file `MobaXterm.ini` hoặc `.mxtsessions` (tự tìm file Moba đang dùng, không đọc mật khẩu, nhập lại không bị trùng)
+- Cây phiên có thư mục: thêm, sửa, nhân bản, kéo thả, tìm theo tên, IP, user, ghi chú
+- SSH bằng mật khẩu, private key hoặc OTP; terminal của máy này trong cùng cửa sổ
+- SFTP cạnh terminal: kéo thả để tải lên, tải cả thư mục, sửa file ngay trong app
+- RDP trong tab, viết hoàn toàn bằng Rust (IronRDP), có NLA và đổi độ phân giải theo cửa sổ
+- Gõ một lần cho nhiều máy SSH
+- Nhập phiên SSH/RDP từ `MobaXterm.ini` hoặc `.mxtsessions` (không đọc mật khẩu)
+
+Chưa có: SSH tunnel, macro, VNC, Telnet, X server, clipboard dạng file cho RDP.
 
 ## Phím tắt
 
@@ -22,25 +24,31 @@ Trình quản lý phiên SSH và RDP cho Windows. Mã nguồn mở, không giớ
 | Bôi đen / chuột phải | Copy / dán |
 | `Ctrl+Shift+C` / `Ctrl+Shift+V` | Copy / dán |
 | `Ctrl+Shift+F` | Tìm trong terminal |
-| `Ctrl+Tab` | Đổi tab (khi đang ở terminal) |
+| `Ctrl+Shift+N` / `P` / `W` | Phiên mới / tìm phiên / đóng tab |
+| `Ctrl+Tab` | Đổi tab (khi không ở trong RDP) |
 | `Ctrl` + lăn chuột, `Ctrl+0` | Đổi cỡ chữ, về mặc định |
+| `Ctrl+Alt+Enter` | RDP toàn màn hình |
 | `R` | Kết nối lại khi phiên đã ngắt |
 
 ## Build
 
-Cần Windows 10 trở lên và .NET SDK 10. Chạy `build.cmd`, file chạy nằm ở `dist\DevQNTerm.exe`.
-Terminal cần WebView2 Runtime, thường có sẵn trên Windows 10/11.
+Cần Node 22, Rust bản stable và các gói theo [hướng dẫn của Tauri](https://tauri.app/start/prerequisites/). Windows cần thêm CMake và NASM.
 
-Test: `dotnet test tests/DevQNTerm.Tests`. Phần test với server SSH thật chỉ chạy khi đặt biến `DQT_SSH=user@host:port` và `DQT_KEY=đường-dẫn-private-key`.
+```
+npm ci
+npm run tauri dev      # chạy thử
+npm run tauri build    # tạo bộ cài cho hệ điều hành đang dùng
+```
+
+Test: `cargo test` trong `src-tauri`. Test với server thật chỉ chạy khi đặt `DQT_SSH` hoặc `DQT_RDP` dạng `user:matkhau@host:port`, và `DQT_KEY` là đường dẫn private key.
 
 ## Dữ liệu và bảo mật
 
-- Phiên lưu ở `%APPDATA%\DevQNTerm`. Tạo thư mục `data` cạnh file exe để chạy kiểu portable.
-- Mật khẩu mã hóa bằng DPAPI, chỉ tài khoản Windows đã lưu mới giải mã được. Chép sang máy khác thì phải nhập lại.
-- App nhớ khóa của từng server SSH và cảnh báo khi khóa thay đổi.
-- File mở để sửa nằm tạm trong `%TEMP%\DevQNTerm`, xóa khi đóng tab.
+- Phiên nằm ở `%APPDATA%\DevQNTerm` (Windows), `~/Library/Application Support/DevQNTerm` (macOS), `~/.config/DevQNTerm` (Linux). Có thư mục `data` cạnh file chạy thì app dùng thư mục đó.
+- Mật khẩu nằm trong kho của hệ điều hành: Windows Credential Manager, macOS Keychain hoặc Linux Secret Service. Không ghi vào file phiên.
+- App ghi nhớ khóa SSH và chứng chỉ RDP của từng máy, cảnh báo khi chúng thay đổi.
 
 ## Giấy phép
 
-MIT. Có dùng [xterm.js](https://github.com/xtermjs/xterm.js) (MIT), [SSH.NET](https://github.com/sshnet/SSH.NET) (MIT) và Microsoft WebView2 SDK.
+MIT. Các thư viện chính: Tauri, russh, IronRDP, xterm.js, CodeMirror, Svelte.
 Dự án độc lập, không liên quan tới Mobatek hay MobaXterm.
