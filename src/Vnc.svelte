@@ -6,7 +6,7 @@
   import { readText, writeText } from '@tauri-apps/plugin-clipboard-manager';
   import RFB from '@novnc/novnc';
   import Icon from './Icon.svelte';
-  import { app, chain, ui } from './state.svelte';
+  import { app, chain, toast, ui } from './state.svelte';
   import { t } from './i18n.svelte';
   import type { Node, Tab } from './types';
 
@@ -112,13 +112,19 @@
       writeText(shared).catch(() => {});
     });
   }
-  /** Gives the server what was copied on this computer, just before it can be pasted there. */
+  /** Gives the server what was copied on this computer. Only when asked to, because VNC itself is not encrypted. */
   async function offer() {
-    if (tab.state !== 'on') return;
     const text = await readText().catch(() => '');
     if (!text || text === shared) return;
     shared = text;
     rfb?.clipboardPasteFrom(text);
+  }
+  /** Ctrl+V: the text has to be there before the key. */
+  function pasting(e: KeyboardEvent) {
+    if (e.code !== 'KeyV' || !(e.ctrlKey || e.metaKey) || e.altKey || tab.state !== 'on') return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.type === 'keydown') offer().then(() => rfb?.sendKey(e.shiftKey ? 0x56 : 0x76, 'KeyV'));
   }
   async function toggle() {
     full = !full;
@@ -156,7 +162,6 @@
   });
 </script>
 
-<svelte:window onfocus={offer} />
 <div class={['wrap', { full }]}>
   <div class="bar">
     <span>{tab.node.Host}:{tab.node.Port}</span><button
@@ -166,13 +171,21 @@
     >
       Ctrl+Alt+Del
     </button>
+    <button
+      class="flat"
+      disabled={tab.state !== 'on'}
+      title={t('Then paste there with the mouse or the menu. Ctrl+V does both at once')}
+      onclick={() => offer().then(() => toast(t('The text you copied is on the server.')))}
+    >
+      {t('Send what I copied')}
+    </button>
     <button class="flat" disabled={tab.state !== 'on'} onclick={toggle}>
       <Icon name="full" />
       {full ? t('Exit full screen') : t('Full screen')}
     </button>
   </div>
   <div class="view">
-    <div class="box" bind:this={box} onfocusin={offer}></div>
+    <div class="box" bind:this={box} onkeydowncapture={pasting} onkeyupcapture={pasting} role="presentation"></div>
     {#if tab.state === 'off'}<div class="over">
         <p>{why}</p>
         <button class="main" onclick={connect}>{t('Reconnect')}</button>
