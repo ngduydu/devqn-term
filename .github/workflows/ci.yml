@@ -1,24 +1,50 @@
-# Checks every push and pull request on Windows, where most people use the app. Builds no installer.
+# Checks every push and pull request on all three systems, and builds the Windows installer.
+# A release takes the installer from here, so it does not have to wait for a build.
+# Actions are named by their exact commit, so nobody can change them behind our back.
 name: ci
 on:
-  push: { branches: [main], paths-ignore: ['**.md', 'docs/**'] }
-  pull_request: { paths-ignore: ['**.md', 'docs/**'] }
+  push: { branches: [main] }
+  pull_request: {}
 permissions: { contents: read }
-# A newer push replaces the check of the older one
+# A newer push replaces the run of the older one
 concurrency: { group: 'ci-${{ github.ref }}', cancel-in-progress: true }
 jobs:
-  windows:
-    runs-on: windows-latest
+  check:
+    strategy:
+      fail-fast: false # one system must not hide the errors of another
+      matrix: { os: [macos-latest, ubuntu-latest] }
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm run build
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev libudev-dev libasound2-dev libxdo-dev libssl-dev
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with: { workspaces: src-tauri }
+      - run: cargo check --all-targets --locked --manifest-path src-tauri/Cargo.toml
+      # Fails if a library has a known security hole
+      - if: runner.os == 'Linux'
+        run: npm audit --audit-level=high && cargo install cargo-audit --locked && cd src-tauri && cargo audit
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with: { node-version: 22, cache: npm }
       - run: npm ci
       - run: npm run check
       - run: npm run locales
-      - run: npm run build
       - run: choco install nasm -y; echo "C:\Program Files\NASM" >> $env:GITHUB_PATH
-      - uses: Swatinem/rust-cache@v2
-        with: { workspaces: src-tauri }
-      - run: cargo check --all-targets --locked --manifest-path src-tauri/Cargo.toml
+      # Libraries are compiled once and kept, so later runs compile the app only
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with: { workspaces: src-tauri, cache-on-failure: true }
+      - run: npx tauri build --bundles nsis
+      # The same name every time, so that links to the latest version keep working
+      - run: Move-Item src-tauri/target/release/bundle/nsis/*.exe DevQN-Term-setup.exe
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with: { name: installer, path: DevQN-Term-setup.exe, retention-days: 14 }
