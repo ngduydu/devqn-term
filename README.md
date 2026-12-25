@@ -9,6 +9,13 @@ Free, open source (MIT), with no session limit. For Windows, macOS and Linux.
 
 ![The file manager with this computer on the left, a server on the right and the transfer queue below](docs/files.png)
 
+## Download
+
+**[Download for Windows](https://github.com/ngduydu/devqn-term/releases/latest/download/DevQN-Term-setup.exe)** · [All versions](https://github.com/ngduydu/devqn-term/releases)
+
+The installer is not signed yet, so Windows may warn you: choose *More info*, then *Run anyway*.
+On macOS and Linux, [build it yourself](#build) for now.
+
 ## Features
 
 **Sessions**

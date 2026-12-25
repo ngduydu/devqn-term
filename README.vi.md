@@ -5,6 +5,13 @@ Miễn phí, mã nguồn mở (MIT), không giới hạn số phiên. Dùng cho 
 
 [English](README.md)
 
+## Tải về
+
+**[Tải bản cho Windows](https://github.com/ngduydu/devqn-term/releases/latest/download/DevQN-Term-setup.exe)** · [Mọi phiên bản](https://github.com/ngduydu/devqn-term/releases)
+
+Bản cài chưa ký số nên Windows có thể cảnh báo: chọn *More info*, rồi *Run anyway*.
+Trên macOS và Linux hiện cần [tự build](README.md#build).
+
 ## Có gì
 
 - Phiên xếp theo thư mục, kéo thả, đánh dấu màu (ví dụ PROD màu đỏ), ghi chú
