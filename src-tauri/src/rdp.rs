@@ -64,7 +64,7 @@ pub enum Event {
     Closed(String),
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize, PartialEq)]
 #[serde(tag = "t", rename_all = "lowercase")]
 pub enum Input {
     Move {
@@ -85,6 +85,16 @@ pub enum Input {
     Key {
         code: u16,
         down: bool,
+    },
+    /// A character that has no key, typed by a Vietnamese keyboard for example.
+    Text {
+        c: char,
+    },
+    /// The lights of the keyboard.
+    Locks {
+        scroll: bool,
+        num: bool,
+        caps: bool,
     },
     /// Focus lost: release every key so Ctrl or Alt never gets stuck.
     Release,
@@ -107,11 +117,12 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn input(&self, list: Vec<Input>) {
+    /// False if the connection does not take more.
+    pub fn input(&self, list: Vec<Input>) -> bool {
         let mut db = self.keys.lock().unwrap();
         for i in list {
             // Only change the key state once the event is sure to be sent
-            let Ok(slot) = self.tx.try_reserve() else { return };
+            let Ok(slot) = self.tx.try_reserve() else { return false };
             let ev = match i {
                 Input::Move { x, y } => db.apply([Operation::MouseMove(MousePosition { x, y })]),
                 Input::Button { b, down, x, y } => {
@@ -126,7 +137,18 @@ impl Session {
                 }
                 Input::Key { code, down } => {
                     let k = Scancode::from_u16(code);
+                    // A repeated key goes up and down again. For Alt or the Windows key that would open menus
+                    if down
+                        && matches!(code, 0x1D | 0x2A | 0x36 | 0x38 | 0x3A | 0x45 | 0xE01D | 0xE038 | 0xE05B | 0xE05C)
+                        && db.is_key_pressed(k)
+                    {
+                        continue;
+                    }
                     db.apply([if down { Operation::KeyPressed(k) } else { Operation::KeyReleased(k) }])
+                }
+                Input::Text { c } => db.apply([Operation::UnicodeKeyPressed(c), Operation::UnicodeKeyReleased(c)]),
+                Input::Locks { scroll, num, caps } => {
+                    std::iter::once(ironrdp::input::synchronize_event(scroll, num, caps, false)).collect()
                 }
                 Input::Release => db.release_all(),
             };
@@ -134,6 +156,7 @@ impl Session {
                 slot.send(RdpInputEvent::FastPath(ev))
             }
         }
+        true
     }
     pub fn resize(&self, width: u16, height: u16, scale: u32) {
         let _ = self.tx.try_send(RdpInputEvent::Resize {

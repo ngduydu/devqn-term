@@ -2,9 +2,10 @@
   import { onMount } from 'svelte';
   import { Channel, invoke } from '@tauri-apps/api/core';
   import { listen } from '@tauri-apps/api/event';
+  import { getCurrentWebview } from '@tauri-apps/api/webview';
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import Icon from './Icon.svelte';
-  import { address, app, asks, byId, chain, save, toast, ui, withUser } from './app.svelte';
+  import { address, app, asks, byId, chain, save, saveSettings, settings, toast, ui, withUser } from './app.svelte';
   import { t } from './i18n.svelte';
   import { scancodes } from './keys';
   import type { Tab } from './types';
@@ -81,6 +82,7 @@
     // Ask for the password again only if it was refused
     failed = tab.state !== 'on' && refused;
     tab.state = 'off';
+    grab();
     why = reason;
     if (full) toggle();
   }
@@ -118,7 +120,7 @@
     else frame ||= requestAnimationFrame(flush);
   }
   // The picture keeps its proportions, so take the black borders off first
-  function at(e: MouseEvent) {
+  function at(e: { clientX: number; clientY: number }) {
     const r = cv.getBoundingClientRect(),
       k = Math.min(r.width / cv.width, r.height / cv.height);
     const clamp = (v: number, m: number) => Math.max(0, Math.min(m - 1, Math.round(v)));
@@ -144,16 +146,53 @@
       wx = 0;
     }
   }
+  // On Windows a hook sends the keys straight to the server, because pages never get Alt+Tab or the Windows key
+  let hooked = false,
+    focused = false;
+  const windows = navigator.userAgent.includes('Windows');
+  let grabbing: Promise<unknown> = Promise.resolve();
+  function grab() {
+    hooked = false;
+    if (!windows) return;
+    // One after the other, so that the last state wins
+    grabbing = grabbing.then(async () => {
+      const on = focused && tab.state === 'on' && settings.remoteKeys;
+      const got = await invoke<boolean>('rdp_keys', { tab: tab.id, on }).catch(() => false);
+      hooked = got && focused;
+    });
+  }
+  const modifiers = /^(Shift|Control|Alt)(Left|Right)$|^(Caps|Num|Scroll)Lock$/;
   function key(e: KeyboardEvent) {
     const code = scancodes[e.code];
     e.stopPropagation();
-    if (!code) return;
+    if (!code) {
+      // Programs that type characters, such as Vietnamese keyboards, send no key
+      if (e.type === 'keydown' && [...e.key].length === 1) {
+        e.preventDefault();
+        send({ t: 'text', c: e.key });
+      }
+      return;
+    }
     e.preventDefault();
     if (e.ctrlKey && e.altKey && e.code === 'Enter') {
       if (e.type === 'keydown' && !e.repeat) toggle();
       return;
     }
-    send({ t: 'key', code, down: e.type === 'keydown' });
+    if (hooked) {
+      if (e.type === 'keyup' || modifiers.test(e.code)) return;
+      // The hook takes all other keys, so it does not work here
+      hooked = false;
+      invoke('rdp_keys', { tab: tab.id, on: false });
+      invoke('rdp_keys_missed');
+      for (const [on, name] of [
+        [e.ctrlKey, 'ControlLeft'],
+        [e.altKey, 'AltLeft'],
+        [e.shiftKey, 'ShiftLeft']
+      ] as const)
+        if (on) send({ t: 'key', code: scancodes[name], down: true });
+    }
+    const cad = e.ctrlKey && e.altKey && e.code === 'End';
+    send({ t: 'key', code: cad ? scancodes.Delete : code, down: e.type === 'keydown' });
   }
   /** Turns the pointer of the server into a CSS cursor. */
   function shapeOf(data: string): string {
@@ -188,6 +227,15 @@
     const dir = await invoke<string>('data_path');
     invoke('reveal_local', { path: `${dir}\\logs\\rdp.log` }).catch(e => toast(String(e), true));
   }
+  // Files from Explorer
+  let hover = $state(false);
+  function dropped(paths: string[], x: number, y: number) {
+    if (!windows) return toast(t('Dropping files on a remote screen works on Windows only.'), true);
+    getCurrentWindow().setFocus();
+    cv.focus();
+    toast(t('Copying to the server. It shows the progress.'));
+    invoke('rdp_drop', { tab: tab.id, paths, ...at({ clientX: x, clientY: y }) }).catch(e => toast(String(e), true));
+  }
   onMount(() => {
     const observer = new ResizeObserver(fitLater);
     observer.observe(box);
@@ -201,6 +249,7 @@
       listen<{ tab: string; event: string }>('screen', e => {
         if (e.payload.tab !== tab.id) return;
         if (e.payload.event === 'ready') return;
+        if (e.payload.event === 'full') return void toggle();
         if (e.payload.event !== 'connected') {
           cursor = e.payload.event;
           return;
@@ -209,17 +258,30 @@
         tab.state = 'on';
         failed = false;
         if (first && active) focus();
+        grab();
       })
     ];
+    const drop = getCurrentWebview().onDragDropEvent(({ payload: p }) => {
+      if (p.type === 'leave' || !visible || tab.state !== 'on' || document.querySelector('dialog[open]'))
+        return void (hover = false);
+      const r = box.getBoundingClientRect(),
+        x = p.position.x / devicePixelRatio,
+        y = p.position.y / devicePixelRatio,
+        inside = x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+      hover = inside && p.type !== 'drop';
+      if (p.type === 'drop' && inside && p.paths.length) dropped(p.paths, x, y);
+    });
     const pointers = listen<[string, string]>('pointer', ({ payload: [id, data] }) => {
       if (id === tab.id) cursor = shapeOf(data);
     });
-    Promise.all([...off, pointers]).then(() => (mounted = true));
+    Promise.all([...off, pointers, drop]).then(() => (mounted = true));
     return () => {
       observer.disconnect();
       clearInterval(timer);
       clearTimeout(fitTimer);
-      [...off, pointers].forEach(o => o.then(f => f()));
+      [...off, pointers, drop].forEach(o => o.then(f => f()));
+      focused = false;
+      grab();
       if (full) getCurrentWindow().setFullscreen(false);
     };
   });
@@ -242,6 +304,18 @@
 <div class={['wrap', { full }]}>
   <div class="bar">
     <span>{tab.state === 'connecting' ? t('Connecting to {0}...', address(tab.node)) : address(tab.node)}</span>
+    {#if windows}<button
+        class="flat"
+        title={t('Alt+Tab, the Windows key and other shortcuts go here')}
+        onclick={() => {
+          settings.remoteKeys = !settings.remoteKeys;
+          saveSettings();
+          focus();
+          grab();
+        }}
+      >
+        {settings.remoteKeys ? t('Shortcuts: server') : t('Shortcuts: this computer')}
+      </button>{/if}
     <button class="flat" disabled={tab.state !== 'on'} onclick={() => press(['ControlLeft', 'AltLeft', 'Delete'])}>
       Ctrl+Alt+Del
     </button>
@@ -250,7 +324,7 @@
       {full ? t('Exit full screen') : t('Full screen')}
     </button>
   </div>
-  <div class="box" bind:this={box}>
+  <div class={['box', { hover }]} bind:this={box}>
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
     <canvas
       bind:this={cv}
@@ -272,7 +346,15 @@
       onwheel={wheel}
       onkeydown={key}
       onkeyup={key}
-      onblur={() => send({ t: 'release' })}
+      onfocus={() => {
+        focused = true;
+        grab();
+      }}
+      onblur={() => {
+        focused = false;
+        grab();
+        send({ t: 'release' });
+      }}
     ></canvas>
     {#if tab.state === 'off'}
       <div class="msg">
@@ -321,6 +403,10 @@
     min-height: 0;
     position: relative;
     background: #000;
+  }
+  .hover {
+    outline: 2px solid var(--teal);
+    outline-offset: -2px;
   }
   canvas {
     width: 100%;

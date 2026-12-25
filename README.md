@@ -39,7 +39,7 @@ Free, open source (MIT), with no session limit. For Windows, macOS and Linux.
 - Search in folders, permissions for whole trees, bookmarks, filter, hidden files, synchronized browsing
 
 **Remote desktops**
-- RDP with its own engine, [IronRDP](https://github.com/Devolutions/IronRDP), on every system: clipboard, sound, resizing, full screen
+- RDP with its own engine, [IronRDP](https://github.com/Devolutions/IronRDP), on every system: clipboard, sound, resizing, full screen. On Windows also files, every shortcut and Vietnamese keyboards
 - VNC through [noVNC](https://github.com/novnc/noVNC)
 
 **Tools**: port scan, DNS lookup, ping, traceroute, Wake-on-LAN, and HTTP, FTP and TFTP servers for a folder of this computer

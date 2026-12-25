@@ -136,6 +136,8 @@ export interface Settings {
   copyOnSelect: boolean;
   rightClickPaste: boolean;
   confirmPaste: boolean;
+  /** All keys go to the remote screen, also Alt+Tab and the Windows key. */
+  remoteKeys: boolean;
   restoreTabs: boolean;
   followFolder: boolean;
   snippets: Snippet[];

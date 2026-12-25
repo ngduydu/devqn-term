@@ -544,5 +544,11 @@
   "Their saved passwords are deleted too.": "Mật khẩu đã lưu của chúng cũng bị xóa.",
   "Connect to {0} selected": "Kết nối {0} phiên đã chọn",
   "Put into a new folder": "Gom vào thư mục mới",
-  "Delete {0} selected": "Xóa {0} mục đã chọn"
+  "Delete {0} selected": "Xóa {0} mục đã chọn",
+  "Alt+Tab, the Windows key and other shortcuts go here": "Alt+Tab, phím Windows và các phím tắt khác sẽ chạy ở đây",
+  "Shortcuts: server": "Phím tắt: server",
+  "Shortcuts: this computer": "Phím tắt: máy này",
+  "Copying to the server. It shows the progress.": "Đang chép sang server. Tiến độ hiện trên server.",
+  "Dropping files on a remote screen works on Windows only.": "Chỉ thả file vào màn hình từ xa được trên Windows.",
+  "The server did not take the files. Check that it allows copying files over the clipboard.": "Server không nhận file. Kiểm tra xem server có cho chép file qua clipboard không."
 }

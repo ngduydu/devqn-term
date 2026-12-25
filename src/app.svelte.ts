@@ -12,6 +12,7 @@ export const defaults: Settings = {
   copyOnSelect: true,
   rightClickPaste: true,
   confirmPaste: true,
+  remoteKeys: true,
   restoreTabs: true,
   followFolder: false,
   snippets: [],

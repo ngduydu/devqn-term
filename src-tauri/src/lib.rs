@@ -5,6 +5,7 @@ pub mod edit;
 pub mod files;
 pub mod ftp;
 pub mod import;
+pub mod keyboard;
 pub mod net;
 pub mod picture;
 pub mod rdp;
@@ -572,34 +573,106 @@ fn close_tab(app: AppHandle, a: State<Asks>, c: State<Core>, tab: String, keep: 
 
 // ---- RDP ----
 #[cfg(any(windows, target_os = "macos"))]
-mod clip {
+pub mod clip {
     use ironrdp_client::rdp::{RdpClient, RdpInputSender};
     use ironrdp_cliprdr::backend::{ClipboardMessage, ClipboardMessageProxy};
     #[cfg(target_os = "macos")]
     use ironrdp_cliprdr_native::MacClipboard as Native;
     #[cfg(windows)]
     use ironrdp_cliprdr_native::WinClipboard as Native;
-    use std::{cell::RefCell, collections::HashMap};
+    use std::{
+        cell::RefCell,
+        collections::HashMap,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+    };
 
+    /// The second part counts how often files were offered to the server.
     #[derive(Clone, Debug)]
-    struct Proxy(RdpInputSender);
+    struct Proxy(RdpInputSender, Arc<AtomicUsize>);
     impl ClipboardMessageProxy for Proxy {
         fn send_clipboard_message(&self, m: ClipboardMessage) {
-            let _ = self.0.send_clipboard(m);
+            let files = matches!(m, ClipboardMessage::SendInitiateFileCopy(_));
+            if self.0.send_clipboard(m).is_ok() && files {
+                self.1.fetch_add(1, Ordering::SeqCst);
+            }
         }
     }
 
     // The clipboard must be created and dropped on the main thread
-    thread_local! { static LIVE: RefCell<HashMap<String, Native>> = RefCell::default(); }
+    thread_local! { static LIVE: RefCell<HashMap<String, (Native, Arc<AtomicUsize>)>> = RefCell::default(); }
 
     pub fn attach(tab: &str, client: RdpClient) -> RdpClient {
-        match Native::new(Proxy(client.input_sender())) {
+        let offers = Arc::new(AtomicUsize::new(0));
+        let proxy = Proxy(client.input_sender(), offers.clone());
+        #[cfg(windows)]
+        let made = Native::with_file_transfer(proxy, true);
+        #[cfg(target_os = "macos")]
+        let made = Native::new(proxy);
+        match made {
             Ok(c) => {
+                // Otherwise text copied in a terminal of this app would not reach the server
+                #[cfg(windows)]
+                c.set_announce_while_active(true);
                 let client = client.with_cliprdr_backend_factory(c.backend_factory());
-                LIVE.with_borrow_mut(|m| m.insert(tab.into(), c));
+                LIVE.with_borrow_mut(|m| m.insert(tab.into(), (c, offers)));
                 client
             }
-            Err(_) => client,
+            Err(e) => {
+                crate::rdp::log(format!("clipboard: {e:?}"));
+                client
+            }
+        }
+    }
+    /// How often files were offered to the server of this tab. None without a clipboard.
+    #[cfg(windows)]
+    pub fn offers(tab: &str) -> Option<Arc<AtomicUsize>> {
+        LIVE.with_borrow(|m| m.get(tab).map(|c| c.1.clone()))
+    }
+    /// Copies files, like Ctrl+C in Explorer.
+    #[cfg(windows)]
+    pub fn copy_files(
+        window: windows::Win32::Foundation::HWND,
+        paths: &[std::path::PathBuf],
+    ) -> windows::core::Result<()> {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::Win32::{
+            Foundation::{GlobalFree, HANDLE},
+            System::{
+                DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
+                Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
+                Ole::CF_HDROP,
+            },
+            UI::Shell::DROPFILES,
+        };
+        let head = size_of::<DROPFILES>();
+        let mut names: Vec<u16> = vec![];
+        for p in paths {
+            names.extend(p.as_os_str().encode_wide().chain([0]))
+        }
+        names.push(0);
+        // SAFETY: the block has room for the header and all names, and belongs to Windows once SetClipboardData took it
+        unsafe {
+            let block = GlobalAlloc(GMEM_MOVEABLE, head + names.len() * 2)?;
+            let to = GlobalLock(block).cast::<u8>();
+            to.cast::<DROPFILES>().write_unaligned(DROPFILES {
+                pFiles: head as u32,
+                fWide: true.into(),
+                ..Default::default()
+            });
+            to.add(head).cast::<u16>().copy_from_nonoverlapping(names.as_ptr(), names.len());
+            let _ = GlobalUnlock(block);
+            let done = OpenClipboard(Some(window)).and_then(|_| {
+                let r = EmptyClipboard().and_then(|_| SetClipboardData(CF_HDROP.0.into(), Some(HANDLE(block.0))));
+                let _ = CloseClipboard();
+                r
+            });
+            if done.is_err() {
+                let _ = GlobalFree(Some(block));
+            }
+            done.map(drop)
         }
     }
     pub fn drop_tab(tab: &str) {
@@ -920,8 +993,89 @@ fn export_sessions(path: PathBuf, sessions: Vec<Node>) -> R<()> {
 #[tauri::command]
 fn rdp_input(c: State<Core>, tab: String, list: Vec<rdp::Input>) {
     if let Some(s) = c.screens.lock().unwrap().get(&tab) {
-        s.input(list)
+        s.input(list);
     }
+}
+/// Sends the whole keyboard to this session, or gives it back. False if only the page can read keys here.
+#[tauri::command]
+#[cfg_attr(not(windows), allow(unused_variables))]
+async fn rdp_keys(window: tauri::WebviewWindow, tab: String, on: bool) -> R<bool> {
+    #[cfg(windows)]
+    {
+        static HOOK: Mutex<Option<(String, keyboard::Hook)>> = Mutex::new(None);
+        let mut hook = HOOK.lock().unwrap();
+        if !on {
+            // Another tab may have it by now
+            if hook.as_ref().is_some_and(|h| h.0 == tab) {
+                *hook = None
+            }
+            return Ok(false);
+        }
+        *hook = None;
+        let session = window.state::<Core>().screens.lock().unwrap().get(&tab).cloned();
+        let Some(session) = session else { return Ok(false) };
+        let (app, t) = (window.app_handle().clone(), tab.clone());
+        let full = move || {
+            let (app, t) = (app.clone(), t.clone());
+            std::thread::spawn(move || app.emit("screen", Screen { tab: t, event: "full" }));
+        };
+        let new = keyboard::Hook::start(window.hwnd().map_err(text)?.0 as isize, session, full);
+        if new.is_none() {
+            rdp::log("keyboard: no hook")
+        }
+        *hook = new.map(|h| (tab, h));
+        Ok(hook.is_some())
+    }
+    #[cfg(not(windows))]
+    Ok(false)
+}
+/// The page got a key that the hook should have taken.
+#[tauri::command]
+fn rdp_keys_missed() {
+    rdp::log("keyboard: the hook was not called, using the page")
+}
+/// Files were dropped on the screen: copy them, and paste them where the pointer is.
+#[tauri::command]
+#[cfg_attr(not(windows), allow(unused_variables))]
+async fn rdp_drop(window: tauri::WebviewWindow, tab: String, paths: Vec<PathBuf>, x: u16, y: u16) -> R<()> {
+    #[cfg(windows)]
+    {
+        use std::{sync::atomic::Ordering, time::Duration};
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let t = tab.clone();
+        let app = window.app_handle().clone();
+        app.run_on_main_thread(move || {
+            let offers = clip::offers(&t).map(|n| (n.load(Ordering::SeqCst), n));
+            let _ = tx.send(
+                window.hwnd().map_err(text).and_then(|h| clip::copy_files(h, &paths).map_err(text)).map(|_| offers),
+            );
+        })
+        .map_err(text)?;
+        let failed = || t!("The server did not take the files. Check that it allows copying files over the clipboard.");
+        let (before, offers) = rx.await.map_err(text)??.ok_or_else(failed)?;
+        // Reading a large folder takes a while
+        for _ in 0..200 {
+            if offers.load(Ordering::SeqCst) != before {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await
+        }
+        if offers.load(Ordering::SeqCst) == before {
+            return Err(failed());
+        }
+        let session = app.state::<Core>().screens.lock().unwrap().get(&tab).cloned().ok_or_else(failed)?;
+        let click = |down| rdp::Input::Button { b: 0, down, x, y };
+        session.input(vec![click(true), click(false)]);
+        // The offer is on its way before these keys; give the server a moment to take it
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        for (code, down) in [(0x1D, true), (0x2F, true), (0x2F, false), (0x1D, false)] {
+            session.input(vec![rdp::Input::Key { code, down }]);
+            tokio::time::sleep(Duration::from_millis(20)).await
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    Err(t!("Dropping files on a remote screen works on Windows only."))
 }
 #[tauri::command]
 fn rdp_resize(c: State<Core>, tab: String, area: Area) {
@@ -1172,6 +1326,8 @@ pub fn run() {
         dir,
     };
     tauri::Builder::default()
+        // Windows does not call the keyboard hook of a program that also listens to raw input, which Tauri does by default
+        .device_event_filter(tauri::DeviceEventFilter::Always)
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
@@ -1236,6 +1392,9 @@ pub fn run() {
             open_rdp,
             rdp_input,
             rdp_resize,
+            rdp_keys,
+            rdp_keys_missed,
+            rdp_drop,
             rdp_ack,
             fs_list,
             fs_find,

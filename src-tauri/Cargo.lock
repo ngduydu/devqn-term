@@ -1369,7 +1369,7 @@ dependencies = [
 
 [[package]]
 name = "devqn-term"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -1405,6 +1405,7 @@ dependencies = [
  "tracing-subscriber",
  "trash",
  "uuid",
+ "windows",
  "windows-registry 0.101.0",
 ]
 

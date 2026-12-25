@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.5.0
+
+- RDP on Windows: every shortcut goes to the server while its screen has the focus, also the Windows key, Alt+Tab,
+  Alt+F4, Ctrl+Esc and Print Screen. A button above the screen gives them back to this computer
+- RDP: Vietnamese keyboards such as UniKey and EVKey work, and so does every program that types characters
+- RDP on Windows: copy and paste files and folders in both directions, or drop them from Explorer on the screen
+- RDP: text copied in a terminal of the app can be pasted on the server
+- RDP: holding Alt or the Windows key no longer counts as pressing it again and again
+- RDP: Ctrl+Alt+End sends Ctrl+Alt+Del, and Num Lock and Caps Lock match this computer
+
 ## 1.4.0
 
 - RDP pictures are put together in memory and shown as whole frames. Before, every small piece was drawn on its own and
